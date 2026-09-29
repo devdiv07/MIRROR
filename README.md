@@ -2,7 +2,7 @@
 
 **Intended product:** a personal, source-linked research assistant for a watchlist of India and US stocks. Each morning it says which material company events happened, why a watched stock made a large move (with dated evidence and what is still unknown), and how new facts bear on the owner's saved thesis. It makes no buy/sell calls and no claims of improved returns. → [docs/PRODUCT.md](docs/PRODUCT.md)
 
-> **Status (2026-09-23): the watchlist product is not built yet.** The design is proposed in [docs/adr/0001-watchlist-event-foundation.md](docs/adr/0001-watchlist-event-foundation.md), and the active task is in [docs/FOCUS.md](docs/FOCUS.md). There is **no India coverage** in the code today. India will start as a manual-entry prototype, with its coverage shown explicitly. Automation depends on a sourcing decision that has not yet been made (ADR §4.3).
+> **Status (2026-09-30): the first slice is built and tested on synthetic fixtures, but it has not yet run on a real watchlist.** The design is in [docs/adr/0001-watchlist-event-foundation.md](docs/adr/0001-watchlist-event-foundation.md), and the active task is in [docs/FOCUS.md](docs/FOCUS.md). India is a manual-entry prototype whose coverage is shown explicitly. Whether it can be automated is unresolved ([ADR 0002](docs/adr/0002-india-disclosure-and-price-sourcing.md)).
 
 ## What the code does today
 
@@ -13,7 +13,7 @@
 | Store, identity and calendar | `src/store/`, `src/core/`, `config/exchanges.yaml`, `config/holidays/` | SQLite schema (ADR §6), stable security keys with symbol history, watchlist loading, and NSE/NYSE/Nasdaq sessions and holidays with cited sources | **Built (Milestone 1), tested offline** |
 | Events and coverage | `src/sources/`, `src/core/coverage.py`, `src/cli.py` | SEC EDGAR filings (automatic) and NSE disclosures (manual entry), versioned with as-of reads; per-stock coverage states; `ingest` / `checked` / `events` commands | **Built (Milestone 2), tested offline on fixtures** (tests never use the network). Checked once against live SEC data for AAPL: [run note](docs/runs/2026-09-23-sec-live-check.md) |
 | Prices and moves | `src/sources/prices_csv.py`, `src/sources/corporate_actions.py`, `src/compute/moves.py` | Price CSV import with file-hash provenance, owner-entered corporate actions, adjusted daily moves with a calculation trace and the stated upstream source ("unknown" when not declared); `moves` command | **Built (Milestone 3), tested offline on synthetic files** |
-| Watchlist research product | — | Timing tags, evidence-labelled explanations, daily brief | **Planned** ([FOCUS.md](docs/FOCUS.md) step 5) |
+| Brief | `src/compute/timing.py`, `src/explain/evidence.py`, `src/brief/` | Benchmark-relative moves, timing tags, the five evidence labels, and the Markdown brief with separate knowledge and coverage times; `compute` / `brief` / `feedback` / `thesis` commands | **Built (Milestone 4), tested offline on synthetic fixtures** (including a golden brief). Not yet run on a real watchlist ([FOCUS.md](docs/FOCUS.md) step 5) |
 
 The earlier 5-layer vision and the insider-IC roadmap remain available as dated research direction. See [docs/INDEX.md](docs/INDEX.md).
 
@@ -28,9 +28,9 @@ pip install -r requirements-dev.txt     # includes requirements.txt
 python -m pytest tests/ -v
 ```
 
-Last observed local result: **224 passed, 2 warnings** (2026-09-24, Windows 11, Python 3.13.5): 31 insider-research tests and 193 for the watchlist product. CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs `pyflakes src/ tests/`, then pytest, then `pip-audit --strict`. All three passed on `d3898bc` with 77 tests ([run 35860281919](https://github.com/devdiv07/MIRROR/actions/runs/35860281919)). CI had been red at the pyflakes step from `e068c91` until `63cf01e`. `legacy/` needs `pip install -r requirements-legacy.txt`, which is not audited in CI; see the note in that file.
+Last observed local result: **294 passed, 2 warnings** (2026-09-30, Windows 11, Python 3.13.5): 31 insider-research tests and 263 for the watchlist product. CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs `pyflakes src/ tests/`, then pytest, then `pip-audit --strict`. All three passed on `d3898bc` with 77 tests ([run 35860281919](https://github.com/devdiv07/MIRROR/actions/runs/35860281919)). CI had been red at the pyflakes step from `e068c91` until `63cf01e`. `legacy/` needs `pip install -r requirements-legacy.txt`, which is not audited in CI; see the note in that file.
 
-## Using the watchlist tools (Milestone 2)
+## Using the watchlist tools (Milestones 2–4)
 
 ```bash
 cp config/watchlist.example.yaml config/watchlist.yaml     # then list your stocks (git-ignored)
@@ -39,7 +39,12 @@ python -m src.cli ingest                                   # load watchlist, fet
 python -m src.cli checked NSE <SYMBOL> --from 2026-09-22T09:00 --through 2026-09-23T08:00   # after reviewing NSE
 python -m src.cli events --since 2026-09-22T00:00 --as-of 2026-09-23T08:00
 python -m src.cli moves --date 2026-09-22                  # adjusted moves, with trace and price source
+python -m src.cli brief                                    # writes briefs/<date>.md (git-ignored)
+python -m src.cli feedback explanation 3 wrong_attribution --note "..."   # ids are printed in the brief
+python -m src.cli thesis                                   # saved theses and their history
 ```
+
+A brief has two times. **Knowledge as of** (`--as-of`, default now) is what MIRROR had stored. **Coverage time** (`--through`, default the cutoff of the last SEC check) is where the disclosure window ends. Nothing after the coverage time is presented as checked. Run `ingest`, record your NSE checks through at least the coverage time, then run `brief`. The next brief's window starts where this one's ended. Benchmarks for the market-relative move are listed under `benchmarks:` in the watchlist (see `config/watchlist.example.yaml`), and their prices go in the same price files.
 
 Times without an offset are read as India time. `events` shows, for each stock and required source, one of five coverage states (checked with events, checked with none, not checked, source failed, coverage incomplete) and the disclosures visible at `--as-of`. NSE disclosures are entered by hand in `data/manual_events.csv` (columns `security_key,url,subject,published_at,event_type`), because NSE's terms do not permit automated collection (ADR §4.3). Entering an event does not mark the stock as checked. The database is `data/mirror.sqlite3` (git-ignored).
 
