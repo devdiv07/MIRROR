@@ -1,5 +1,5 @@
 """
-MIRROR command line (Milestones 2-3).
+MIRROR command line (Milestones 2-4).
 
   python -m src.cli ingest   [--watchlist config/watchlist.yaml] [--manual-events data/manual_events.csv]
                              [--sec-since 2026-09-01T00:00:00Z] [--corporate-actions data/corporate_actions.csv]
@@ -19,6 +19,26 @@ MIRROR command line (Milestones 2-3).
       stock's trigger (its own, else the watchlist default), the market-relative move against its
       benchmark, and every price claim with its trace and upstream source (ADR §5.1, §7).
 
+  python -m src.cli brief [--as-of <time>] [--through <time>] [--since <time>] [--date YYYY-MM-DD]
+                          [--out-dir briefs]
+      Write the next-morning Markdown brief to --out-dir/<date>.md and record it (ADR §9). It has two
+      times: --as-of is the knowledge time (default now): what MIRROR had stored by then. --through
+      is the coverage time (default: the cutoff of the last SEC check): the disclosure window ends
+      there, and nothing after it is presented as checked. --since defaults to where the previous
+      brief's window ended. Each stock's card is for its latest session that ended by --through
+      (or --date).
+
+  python -m src.cli compute [same options as brief, without --out-dir]
+      Compute and store the explanations a brief would show, and list them, without writing a brief.
+
+  python -m src.cli feedback explanation|event <id> relevant|not_relevant|wrong_attribution [--note "..."]
+  python -m src.cli feedback missed <security_key> --url <https link> [--note "..."]
+      Append your judgement to the feedback log (never edited). The brief prints the ids.
+
+  python -m src.cli thesis [<security_key>]
+      Show the saved thesis and horizon with their logged history. Theses are edited in the watchlist
+      file, and `ingest` logs each change.
+
 Times: ISO 8601. Without an offset they are read as Asia/Kolkata (the owner's clock).
 All commands take --db (default data/mirror.sqlite3).
 """
@@ -27,6 +47,8 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
+import json
 import os
 import sys
 from datetime import date, datetime, timedelta, timezone
@@ -34,6 +56,7 @@ from typing import Callable
 
 import requests
 
+from src.brief import assemble, render_markdown
 from src.core.calendar import DEFAULT_CONFIG_PATH, load_calendars
 from src.core.coverage import security_coverage
 from src.core.identity import load_watchlist, parse_watchlist
@@ -45,6 +68,8 @@ DEFAULT_WATCHLIST = os.path.join('config', 'watchlist.yaml')
 DEFAULT_MANUAL_EVENTS = os.path.join('data', 'manual_events.csv')
 DEFAULT_CORPORATE_ACTIONS = os.path.join('data', 'corporate_actions.csv')
 DEFAULT_PRICES_DIR = os.path.join('data', 'prices')
+DEFAULT_BRIEFS_DIR = 'briefs'
+FEEDBACK_KINDS = ('relevant', 'not_relevant', 'wrong_attribution')
 
 _LABEL = {
     'checked_with_events': 'Checked, new disclosures below',
@@ -173,6 +198,116 @@ def cmd_moves(args, conn, now: datetime, out, http_get: Callable, utcnow: Callab
     return 0
 
 
+def _build(args, conn, now: datetime):
+    calendars = load_calendars(args.exchanges)
+    try:
+        day = date.fromisoformat(args.date) if args.date else None
+    except ValueError:
+        raise ValueError(f"--date {args.date!r} is not YYYY-MM-DD") from None
+    b = assemble.build_brief(conn, as_of=db.utc_iso(_time(args.as_of)) if args.as_of else db.utc_iso(now),
+                             calendars=calendars, through=db.utc_iso(_time(args.through)) if args.through else None,
+                             since=db.utc_iso(_time(args.since)) if args.since else None, session_date=day)
+    assemble.record_explanations(conn, b)
+    return b
+
+
+def _card_summary(s) -> str:
+    if s.move is None:
+        return f"no move ({s.note})"
+    if s.explanation is not None:
+        return f"session {s.session_date}: card, {s.explanation.label} (explanation #{s.explanation.explanation_id})"
+    return f"session {s.session_date}: {'card, held' if s.card else s.move.status}"
+
+
+def cmd_compute(args, conn, now: datetime, out, http_get: Callable, utcnow: Callable) -> int:
+    b = _build(args, conn, now)
+    print(f"MIRROR compute: knowledge as of {b.as_of}, coverage through {b.through} ({b.calc_version})", file=out)
+    for s in b.securities:
+        print(f"  {s.security['security_key']}: {_card_summary(s)}", file=out)
+    return 0
+
+
+def _brief_path(out_dir: str, stem: str, text: str) -> str:
+    """<stem>.md, or the first <stem>-N.md that is free or already holds exactly this text."""
+    n = 1
+    while True:
+        path = os.path.join(out_dir, f"{stem}.md" if n == 1 else f"{stem}-{n}.md")
+        if not os.path.exists(path):
+            return path
+        with open(path, encoding='utf-8', newline='') as f:
+            if f.read() == text:
+                return path
+        n += 1
+
+
+def cmd_brief(args, conn, now: datetime, out, http_get: Callable, utcnow: Callable) -> int:
+    b = _build(args, conn, now)
+    text = render_markdown.render(b)
+    os.makedirs(args.out_dir, exist_ok=True)
+    stem = db.parse_utc(b.as_of).astimezone(render_markdown.OWNER_TZ).strftime('%Y-%m-%d')
+    path = _brief_path(args.out_dir, stem, text)
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(text)
+    with db.transaction(conn):
+        brief_id = db.insert_brief(conn, as_of=b.as_of, window_start=b.since, window_end=b.through,
+                                   created_at=db.utc_iso(max(utcnow(), now)), path=path,
+                                   content_sha256=hashlib.sha256(text.encode('utf-8')).hexdigest(),
+                                   calc_version=b.calc_version)
+    print(f"brief #{brief_id} written to {path}: knowledge as of {b.as_of}, disclosure window"
+          f" ({b.since}, {b.through}], {len(b.cards)} card(s)", file=out)
+    return 0
+
+
+def cmd_feedback(args, conn, now: datetime, out, http_get: Callable, utcnow: Callable) -> int:
+    note = (args.note or '').strip() or None
+    if args.target_type == 'missed':
+        if args.kind is not None:
+            raise ValueError('feedback missed takes no kind; give --url (and --note)')
+        url = (args.url or '').strip()
+        if not url.startswith('https://'):
+            raise ValueError('feedback missed needs --url, an https link to the disclosure MIRROR missed')
+        row = conn.execute('SELECT w.item_id FROM watchlist_item w JOIN security s USING (security_id)'
+                           ' WHERE s.security_key = ?', (args.target,)).fetchone()
+        if row is None:
+            raise ValueError(f"{args.target!r} is not a watched security key")
+        target_type, target_id, kind, value = 'watchlist_item', row['item_id'], 'missed_event', url
+    else:
+        if args.kind not in FEEDBACK_KINDS:
+            raise ValueError(f"feedback {args.target_type} needs a kind: one of {', '.join(FEEDBACK_KINDS)}")
+        if args.url:
+            raise ValueError('--url applies only to feedback missed')
+        try:
+            target_id = int(args.target)
+        except ValueError:
+            raise ValueError(f"{args.target_type} id {args.target!r} is not a number") from None
+        table = {'explanation': ('explanation', 'explanation_id'), 'event': ('event', 'event_id')}[args.target_type]
+        if conn.execute(f'SELECT 1 FROM {table[0]} WHERE {table[1]} = ?', (target_id,)).fetchone() is None:
+            raise ValueError(f"there is no {args.target_type} #{target_id}")
+        target_type, kind, value = args.target_type, args.kind, None
+    with db.transaction(conn):
+        fid = db.insert_feedback(conn, created_at=db.utc_iso(now), target_type=target_type, target_id=target_id,
+                                 kind=kind, note=note, new_value=value)
+    print(f"recorded feedback #{fid}: {kind} on {target_type} #{target_id}", file=out)
+    return 0
+
+
+def cmd_thesis(args, conn, now: datetime, out, http_get: Callable, utcnow: Callable) -> int:
+    rows = [r for r in _active_securities(conn) if args.security_key in (None, r['security_key'])]
+    if args.security_key and not rows:
+        raise ValueError(f"{args.security_key!r} is not a watched security key")
+    for s in rows:
+        item = conn.execute('SELECT * FROM watchlist_item WHERE security_id = ?', (s['security_id'],)).fetchone()
+        print(f"\n{s['security_key']}  {s['name']}", file=out)
+        print(f"  thesis:  {item['thesis'] or '(none)'}\n  horizon: {item['horizon'] or '(none)'}", file=out)
+        for f in conn.execute("SELECT * FROM feedback WHERE target_type = 'watchlist_item' AND target_id = ?"
+                              " AND kind = 'thesis_update' ORDER BY feedback_id", (item['item_id'],)):
+            old, new = json.loads(f['old_value']), json.loads(f['new_value'])
+            print(f"  {f['created_at']} changed from {old['thesis']!r} ({old['horizon']}) to"
+                  f" {new['thesis']!r} ({new['horizon']})", file=out)
+    print('\nTheses are edited in the watchlist file; `ingest` logs each change.', file=out)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog='python -m src.cli', description='MIRROR watchlist research tools')
     p.add_argument('--db', default=db.DEFAULT_DB_PATH)
@@ -206,6 +341,30 @@ def build_parser() -> argparse.ArgumentParser:
     mv.add_argument('--as-of')
     mv.add_argument('--exchanges', default=DEFAULT_CONFIG_PATH)
     mv.set_defaults(func=cmd_moves)
+
+    for name, func, help_text in (('brief', cmd_brief, 'write the Markdown brief'),
+                                  ('compute', cmd_compute, 'compute and store explanations only')):
+        b = sub.add_parser(name, help=help_text)
+        b.add_argument('--as-of', help='knowledge time (default now)')
+        b.add_argument('--through', help='coverage time: the disclosure window ends here (default: last SEC cutoff)')
+        b.add_argument('--since', help='disclosure window start (default: where the previous brief ended)')
+        b.add_argument('--date', help='session date for every card, YYYY-MM-DD (default: latest ended session)')
+        b.add_argument('--exchanges', default=DEFAULT_CONFIG_PATH)
+        if name == 'brief':
+            b.add_argument('--out-dir', default=DEFAULT_BRIEFS_DIR)
+        b.set_defaults(func=func)
+
+    fb = sub.add_parser('feedback', help='record your judgement on an explanation or event, or a missed event')
+    fb.add_argument('target_type', choices=('explanation', 'event', 'missed'))
+    fb.add_argument('target', help='explanation or event id; a security key for `missed`')
+    fb.add_argument('kind', nargs='?', help=' | '.join(FEEDBACK_KINDS))
+    fb.add_argument('--url')
+    fb.add_argument('--note')
+    fb.set_defaults(func=cmd_feedback)
+
+    th = sub.add_parser('thesis', help='show saved theses and their history')
+    th.add_argument('security_key', nargs='?')
+    th.set_defaults(func=cmd_thesis)
     return p
 
 

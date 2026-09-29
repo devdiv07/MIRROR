@@ -58,7 +58,7 @@ def _utc(dt: datetime | None) -> str | None:
     return None if dt is None else db.utc_iso(dt)
 
 
-def _end(cal: ExchangeCalendar, session: Session) -> str:
+def session_end(cal: ExchangeCalendar, session: Session) -> str:
     """The session's close, or the end of its day in exchange time if the close is not published."""
     return _utc(session.close_utc()) or db.utc_iso(
         datetime.combine(session.day + timedelta(days=1), time(0), tzinfo=cal.tz))
@@ -75,7 +75,7 @@ def move_window(cal: ExchangeCalendar, day: date, *, prior_sessions: int = 1) ->
     for _ in range(prior_sessions):
         start = cal.previous_session(start.day)
     return MoveWindow(cal.code, day.isoformat(), prev.day.isoformat(), _utc(prev.close_utc()),
-                      _utc(session.open_utc()), _utc(session.close_utc()), _end(cal, start), _end(cal, session))
+                      _utc(session.open_utc()), _utc(session.close_utc()), session_end(cal, start), session_end(cal, session))
 
 
 def timing_tag(published_at: str | None, w: MoveWindow) -> str | None:

@@ -213,8 +213,8 @@ def price_csv(moves: dict, *, n: int = 25, day: date = D, volume: float = 1_000_
     for key, (prev_close, close) in moves.items():
         cal = CALENDARS[_exchange_of(key)]
         sessions = [s.day for s in cal.sessions_between(date(2026, 7, 1), day)][-(n + 1):]
-        lines += [f"{key},{d},,,,{prev_close},{volume:g}," for d in sessions[:-1]]
-        lines.append(f"{key},{sessions[-1]},,,,{close},{volume * 2:g},")
+        lines += [f"{key},{d},,,,{prev_close},{volume:.0f}," for d in sessions[:-1]]
+        lines.append(f"{key},{sessions[-1]},,,,{close},{volume * 2:.0f},")
     return ('\n'.join(lines) + '\n').encode('utf-8')
 
 
