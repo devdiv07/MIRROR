@@ -28,7 +28,7 @@ pip install -r requirements-dev.txt     # includes requirements.txt
 python -m pytest tests/ -v
 ```
 
-Last observed local result: **294 passed, 2 warnings** (2026-09-30, Windows 11, Python 3.13.5): 31 insider-research tests and 263 for the watchlist product. CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs `pyflakes src/ tests/`, then pytest, then `pip-audit --strict`. All three passed on `d3898bc` with 77 tests ([run 35860281919](https://github.com/devdiv07/MIRROR/actions/runs/35860281919)). CI had been red at the pyflakes step from `e068c91` until `63cf01e`. `legacy/` needs `pip install -r requirements-legacy.txt`, which is not audited in CI; see the note in that file.
+Last observed local result: **295 passed, 2 warnings** (2026-09-30, Windows 11, Python 3.13.5): 31 insider-research tests and 264 for the watchlist product. CI on `49100e2` ([run 36615259637](https://github.com/devdiv07/MIRROR/actions/runs/36615259637)): pyflakes clean, 295 passed, pip-audit clean. CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs `pyflakes src/ tests/`, then pytest, then `pip-audit --strict`. All three passed on `d3898bc` with 77 tests ([run 35860281919](https://github.com/devdiv07/MIRROR/actions/runs/35860281919)). CI had been red at the pyflakes step from `e068c91` until `63cf01e`. `legacy/` needs `pip install -r requirements-legacy.txt`, which is not audited in CI; see the note in that file.
 
 ## Using the watchlist tools (Milestones 2–4)
 
