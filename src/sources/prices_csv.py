@@ -10,7 +10,8 @@ File format (MIRROR's own schema; convert a vendor export into it):
 
     # vendor: <who produced the numbers>          optional; absent = 'unknown'
     # source_url: https://...                     optional; absent = no upstream link
-    # as_of: 2026-09-23T21:00:00Z                 optional; the vendor's own timestamp, with offset
+    # as_of: 2026-09-23T21:00:00Z                 optional; the vendor's own timestamp, with offset,
+                                                  not later than the import (when the file was read)
     security_key,trade_date,open,high,low,close,volume,adj_close
     US:NASDAQ:AAPL,2026-09-22,...
 
@@ -122,6 +123,9 @@ def import_price_file(conn, path: str, *, now: datetime, calendars: dict[str, Ex
         if as_of.tzinfo is None:
             raise PriceInputError(f"{path}: as_of needs a UTC offset, e.g. 2026-09-23T21:00:00Z")
         vendor_as_of = db.utc_iso(as_of)
+        if vendor_as_of > db.utc_iso(now):
+            raise PriceInputError(f"{path}: as_of {vendor_as_of} is later than the import time {db.utc_iso(now)};"
+                                  f" a file cannot describe prices from after it was read")
 
     reader = csv.DictReader(io.StringIO('\n'.join(lines)))
     missing = [c for c in REQUIRED if c not in (reader.fieldnames or [])]

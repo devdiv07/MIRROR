@@ -66,6 +66,12 @@ def _active_securities(conn, market: str | None = None):
 
 
 def cmd_ingest(args, conn, now: datetime, out, http_get: Callable, utcnow: Callable) -> int:
+    """`now` is the SEC cutoff, taken before any request. Files are read after the SEC requests, which
+    can take minutes, so each import is stamped when it is read (`observed()`), never at the cutoff:
+    an as-of query between the two must not see a file MIRROR had not read yet (ADR §5)."""
+    def observed() -> datetime:
+        return max(utcnow(), now)                       # a clock step backwards never predates the cutoff
+
     calendars = load_calendars(args.exchanges)
     report = load_watchlist(conn, parse_watchlist(args.watchlist, calendars), now=now)
     changed = {k: v for k, v in report.securities.items() if v != 'unchanged'}
@@ -82,14 +88,15 @@ def cmd_ingest(args, conn, now: datetime, out, http_get: Callable, utcnow: Calla
             print(f"  {key}: {status}" + (f" — {note}" if note else ''), file=out)
 
     if os.path.exists(args.manual_events):
-        man = manual_events.import_manual_events(conn, args.manual_events, now=now)
+        man = manual_events.import_manual_events(conn, args.manual_events, now=observed())
         new = sum(s != 'unchanged' for s in man.statuses.values())
         print(f"manual NSE events: {man.rows} row(s), {new} new version(s)", file=out)
     else:
         print(f"manual NSE events: {args.manual_events} not found (nothing imported)", file=out)
 
     if os.path.exists(args.corporate_actions):
-        ca = corporate_actions.import_corporate_actions(conn, args.corporate_actions, now=now, calendars=calendars)
+        ca = corporate_actions.import_corporate_actions(conn, args.corporate_actions, now=observed(),
+                                                        calendars=calendars)
         new = sum(s != 'unchanged' for s in ca.statuses.values())
         print(f"corporate actions: {ca.rows} row(s), {new} new", file=out)
     else:
@@ -97,7 +104,7 @@ def cmd_ingest(args, conn, now: datetime, out, http_get: Callable, utcnow: Calla
 
     paths = sorted(glob.glob(os.path.join(args.prices_dir, '*.csv')))
     for path in paths:
-        imp = prices_csv.import_price_file(conn, path, now=now, calendars=calendars)
+        imp = prices_csv.import_price_file(conn, path, now=observed(), calendars=calendars)
         print(f"prices: {imp.file_name} {imp.status} (import #{imp.import_id}, {imp.rows} bars,"
               f" sha256 {imp.file_sha256[:12]})", file=out)
     if not paths:

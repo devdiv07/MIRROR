@@ -51,7 +51,7 @@ def test_declared_vendor_link_and_as_of_are_kept(tmp_path):
     imp = conn.execute('SELECT * FROM price_import').fetchone()
     assert imp['declared_vendor'] == 'Example Data Co end-of-day export (synthetic)'
     assert imp['declared_source_url'] == 'https://data.example.com/eod/TDCA'
-    assert imp['vendor_as_of'] == '2026-09-23T02:15:00Z'                 # -04:00 converted to UTC
+    assert imp['vendor_as_of'] == '2026-09-23T00:45:00Z'                 # -04:00 converted to UTC
 
 
 def test_same_file_twice_changes_nothing(tmp_path):
@@ -100,6 +100,8 @@ BAD_FILES = {
     'unknown declaration': ('# provider: x\n' + HEADER + 'US:NYSE:TQC,2026-09-22,,,,10,,\n', 'declarations are'),
     'insecure link': ('# source_url: http://x.example\n' + HEADER + 'US:NYSE:TQC,2026-09-22,,,,10,,\n', 'https'),
     'as_of without offset': ('# as_of: 2026-09-22T22:00\n' + HEADER + 'US:NYSE:TQC,2026-09-22,,,,10,,\n', 'offset'),
+    'as_of after import': ('# as_of: 2026-09-23T01:00:01Z\n' + HEADER + 'US:NYSE:TQC,2026-09-22,,,,10,,\n',
+                           'later than the import time 2026-09-23T01:00:00Z'),
     'no rows': (HEADER, 'no price rows'),
 }
 
@@ -141,7 +143,7 @@ def test_declared_upstream_is_named(tmp_path):
     last = price_claim_lines(_move(conn))[-1]
     assert last.startswith('Upstream price source: Example Data Co end-of-day export (synthetic)'
                            ' <https://data.example.com/eod/TDCA> (file us_declared_vendor.csv, sha256 ')
-    assert last.endswith(', vendor as of 2026-09-23T02:15:00Z)')
+    assert last.endswith(', vendor as of 2026-09-23T00:45:00Z)')
 
 
 @pytest.mark.parametrize('orphan_day', ['2026-09-22', '2026-09-21'])
