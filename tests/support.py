@@ -1,7 +1,7 @@
-"""Shared helpers for the Milestone 2 tests: an offline HTTP fake and a small watchlist."""
+"""Shared helpers: an offline HTTP fake, small watchlists, and price files for the brief tests."""
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import requests
@@ -152,3 +152,73 @@ def sid(conn, key):
 def no_sleep(_seconds):
     pass
 
+
+# ── Milestone 4: a watchlist with benchmarks, and price files ────────────────
+
+D = date(2026, 9, 22)            # the session under test: Tuesday; D-1 is Monday 2026-09-21
+
+BRIEF_WATCHLIST = """version: 1
+defaults:
+  move_trigger_pct: 5
+  benchmark: {IN: IN:BENCH:NIFTY, US: US:BENCH:SPX}
+benchmarks:
+  - {key: IN:BENCH:NIFTY, exchange: NSE, name: Test India index (synthetic)}
+  - {key: US:BENCH:SPX, exchange: NYSE, name: Test US index (synthetic)}
+securities:
+  - key: IN:NSE:TESTIN
+    exchange: NSE
+    name: Test India Ltd
+    symbols:
+      - {symbol: TSTIN, valid_from: 2026-01-01}
+    thesis: New capacity lifts margins from FY27
+    horizon: 2-3 years
+  - key: IN:NSE:TESTUN
+    exchange: NSE
+    name: Test Unchecked Ltd
+    symbols:
+      - {symbol: TSTUN, valid_from: 2026-01-01}
+  - key: US:NASDAQ:TDCA
+    exchange: NASDAQ
+    name: Test Dual Class Inc (Class A)
+    cik: 1234
+    symbols:
+      - {symbol: TDCA, valid_from: 2026-01-01}
+    thesis: Services mix keeps growing
+    horizon: 3-5 years
+  - key: US:NASDAQ:TDCB
+    exchange: NASDAQ
+    name: Test Dual Class Inc (Class B)
+    cik: 1234
+    symbols:
+      - {symbol: TDCB, valid_from: 2026-01-01}
+  - key: US:NYSE:TQC
+    exchange: NYSE
+    name: Test Quiet Corp
+    cik: 5678
+    symbols:
+      - {symbol: TQC, valid_from: 2026-01-01}
+"""
+
+
+def _exchange_of(key: str) -> str:
+    part = key.split(':')[1]
+    return part if part in CALENDARS else ('NSE' if key.startswith('IN:') else 'NYSE')
+
+
+def price_csv(moves: dict, *, n: int = 25, day: date = D, volume: float = 1_000_000, header: str = '') -> bytes:
+    """A MIRROR price CSV. For each key, (prev_close, close): n flat sessions at prev_close ending the
+    session before `day`, then `close` on `day`, each on its own exchange's calendar. Returned as
+    bytes with LF line ends, so the file hash is the same on every platform."""
+    lines = [header + 'security_key,trade_date,open,high,low,close,volume,adj_close']
+    for key, (prev_close, close) in moves.items():
+        cal = CALENDARS[_exchange_of(key)]
+        sessions = [s.day for s in cal.sessions_between(date(2026, 7, 1), day)][-(n + 1):]
+        lines += [f"{key},{d},,,,{prev_close},{volume:g}," for d in sessions[:-1]]
+        lines.append(f"{key},{sessions[-1]},,,,{close},{volume * 2:g},")
+    return ('\n'.join(lines) + '\n').encode('utf-8')
+
+
+def watched_us(conn):
+    """Active US watchlist securities (benchmarks have no watchlist item and no CIK)."""
+    return conn.execute("SELECT s.* FROM security s JOIN watchlist_item w USING (security_id)"
+                        " WHERE w.active = 1 AND s.market = 'US' ORDER BY s.security_key").fetchall()
