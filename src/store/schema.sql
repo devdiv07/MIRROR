@@ -1,5 +1,6 @@
--- MIRROR store schema, version 3 (ADR 0001 §6 with the Milestone 1 and Milestone 2 amendments;
--- v3 adds coverage_span, which is additive, so a v2 database upgrades by running this file).
+-- MIRROR store schema, version 4 (ADR 0001 §6 with the Milestone 1 and Milestone 2 amendments;
+-- v3 added coverage_span and v4 adds setting and brief. Both are additive, so a v2 or v3 database
+-- upgrades by running this file).
 --
 -- Conventions
 --   * Timestamps are ISO-8601 UTC text, e.g. '2026-09-23T07:00:00Z'. Dates are 'YYYY-MM-DD'.
@@ -200,4 +201,29 @@ CREATE TABLE IF NOT EXISTS feedback (
   note         TEXT,
   old_value    TEXT,
   new_value    TEXT
+);
+
+-- Watchlist-wide settings from the watchlist file (schema v4). Values are JSON. Today the only
+-- one is default_move_trigger_pct, used when watchlist_item.move_trigger_pct is NULL (ADR §7).
+CREATE TABLE IF NOT EXISTS setting (
+  name        TEXT PRIMARY KEY,
+  value       TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+);
+
+-- One row per rendered brief (schema v4; ADR §9). A brief has two times: as_of, the knowledge
+-- time (records stored by then are visible), and window_end, the source-coverage time (the
+-- disclosure window ends there, and no check is claimed after it). The next brief's window starts
+-- at this one's window_end; events first seen after this one's as_of are "recorded since".
+CREATE TABLE IF NOT EXISTS brief (
+  brief_id        INTEGER PRIMARY KEY,
+  as_of           TEXT NOT NULL,
+  window_start    TEXT NOT NULL,
+  window_end      TEXT NOT NULL,
+  created_at      TEXT NOT NULL,
+  path            TEXT,
+  content_sha256  TEXT NOT NULL,
+  calc_version    TEXT NOT NULL,
+  CHECK (window_end > window_start),
+  CHECK (as_of >= window_end)
 );

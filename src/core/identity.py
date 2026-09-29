@@ -9,7 +9,11 @@ history. load_watchlist() applies it to the store in one transaction:
   - symbol changes add a period; they never rename a row or move price/event history,
     because everything else hangs off security_id;
   - a thesis/horizon edit updates the item and is logged in `feedback`;
-  - securities dropped from the file are deactivated, not deleted.
+  - securities dropped from the file are deactivated, not deleted;
+  - `benchmarks` are securities with prices but no watchlist item (no filings are fetched, no
+    coverage is required); each watched security points at one through `benchmark` or the
+    market's `defaults.benchmark`, and the benchmark-relative move uses it (ADR §7);
+  - `defaults.move_trigger_pct` is stored as a setting and used where a stock sets none.
 
 Identifier choices (recorded in ADR 0001 §6, Q6):
   - US: CIK is stored as company_id (needed for SEC ingestion) but is not the key,
@@ -60,12 +64,24 @@ class SecuritySpec:
     thesis: str | None = None
     horizon: str | None = None
     move_trigger_pct: float | None = None
+    benchmark: str | None = None    # key of a `benchmarks` entry, after applying defaults.benchmark
+
+
+@dataclass(frozen=True)
+class BenchmarkSpec:
+    key: str
+    market: str
+    exchange: str
+    name: str
+    currency: str
+    timezone: str
 
 
 @dataclass(frozen=True)
 class Watchlist:
     securities: tuple[SecuritySpec, ...]
     default_move_trigger_pct: float | None = None
+    benchmarks: tuple[BenchmarkSpec, ...] = ()
 
 
 @dataclass
@@ -74,11 +90,15 @@ class LoadReport:
     symbols: dict[str, list[str]] = field(default_factory=dict)   # key -> per-period status
     items: dict[str, str] = field(default_factory=dict)
     deactivated: list[str] = field(default_factory=list)
+    benchmarks: dict[str, str] = field(default_factory=dict)       # benchmark key -> inserted|updated|unchanged
+    benchmark_links: dict[str, str] = field(default_factory=dict)  # security key -> updated|unchanged
+    settings: dict[str, str] = field(default_factory=dict)
 
     @property
     def changed(self) -> bool:
         statuses = (list(self.securities.values()) + list(self.items.values())
-                    + [s for v in self.symbols.values() for s in v])
+                    + [s for v in self.symbols.values() for s in v] + list(self.benchmarks.values())
+                    + list(self.benchmark_links.values()) + list(self.settings.values()))
         return bool(self.deactivated) or any(s != 'unchanged' for s in statuses)
 
 
@@ -150,6 +170,57 @@ def _parse_symbols(raw, where: str) -> tuple[SymbolPeriod, ...]:
     return tuple(periods)
 
 
+def _key(value, where: str, seen: set[str]) -> str:
+    key = str(value or '').strip()
+    if not _KEY_RE.match(key):
+        raise WatchlistError(f"{where}: key {key!r} must be upper-case, e.g. 'IN:NSE:ABC'")
+    if key in seen:
+        raise WatchlistError(f"{where}: duplicate key {key!r}")
+    seen.add(key)
+    return key
+
+
+def _calendar(value, where: str, calendars: dict[str, ExchangeCalendar]) -> tuple[str, ExchangeCalendar]:
+    exchange = str(value or '').strip()
+    cal = calendars.get(exchange)
+    if cal is None:
+        raise WatchlistError(f"{where}: exchange {exchange!r} is not in config/exchanges.yaml "
+                             f"({sorted(calendars)})")
+    return exchange, cal
+
+
+def _parse_benchmarks(raw, path: str, calendars: dict[str, ExchangeCalendar],
+                      seen: set[str]) -> dict[str, BenchmarkSpec]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, list):
+        raise WatchlistError(f"{path}: 'benchmarks' must be a list")
+    out = {}
+    for i, b in enumerate(raw):
+        where = f"{path}: benchmarks[{i}]"
+        if not isinstance(b, dict):
+            raise WatchlistError(f"{where}: expected a mapping")
+        key = _key(b.get('key'), where, seen)
+        where = f"{path}: benchmark {key}"
+        exchange, cal = _calendar(b.get('exchange'), where, calendars)
+        name = _optional_text(b.get('name'), where)
+        if not name:
+            raise WatchlistError(f"{where}: 'name' is required")
+        out[key] = BenchmarkSpec(key, cal.market, exchange, name, cal.currency, cal.tz.key)
+    return out
+
+
+def _benchmark_ref(value, where: str, market: str, benchmarks: dict[str, BenchmarkSpec]) -> str | None:
+    key = _optional_text(value, where)
+    if key is None:
+        return None
+    if key not in benchmarks:
+        raise WatchlistError(f"{where}: benchmark {key!r} is not listed under 'benchmarks'")
+    if benchmarks[key].market != market:
+        raise WatchlistError(f"{where}: benchmark {key!r} is in market {benchmarks[key].market}, not {market}")
+    return key
+
+
 def parse_watchlist(path: str, calendars: dict[str, ExchangeCalendar]) -> Watchlist:
     """Read and validate a watchlist YAML. Market, currency and timezone come from the exchange config."""
     with open(path, encoding='utf-8') as f:
@@ -162,24 +233,25 @@ def parse_watchlist(path: str, calendars: dict[str, ExchangeCalendar]) -> Watchl
     if not isinstance(raw, list) or not raw:
         raise WatchlistError(f"{path}: 'securities' must be a non-empty list")
 
-    specs, seen = [], set()
+    seen: set[str] = set()
+    benchmarks = _parse_benchmarks(cfg.get('benchmarks'), path, calendars, seen)
+    default_benchmarks = defaults.get('benchmark') or {}
+    if not isinstance(default_benchmarks, dict):
+        raise WatchlistError(f"{path}: defaults.benchmark must map a market (IN, US) to a benchmark key")
+    for market, ref in default_benchmarks.items():
+        if market not in ('IN', 'US'):
+            raise WatchlistError(f"{path}: defaults.benchmark: market {market!r} must be IN or US")
+        _benchmark_ref(ref, f"{path}: defaults.benchmark.{market}", market, benchmarks)
+
+    specs = []
     for i, s in enumerate(raw):
         where = f"{path}: securities[{i}]"
         if not isinstance(s, dict):
             raise WatchlistError(f"{where}: expected a mapping")
-        key = str(s.get('key', '')).strip()
-        if not _KEY_RE.match(key):
-            raise WatchlistError(f"{where}: key {key!r} must be upper-case, e.g. 'IN:NSE:ABC'")
-        if key in seen:
-            raise WatchlistError(f"{where}: duplicate key {key!r}")
-        seen.add(key)
+        key = _key(s.get('key'), where, seen)
         where = f"{path}: {key}"
 
-        exchange = str(s.get('exchange', '')).strip()
-        cal = calendars.get(exchange)
-        if cal is None:
-            raise WatchlistError(f"{where}: exchange {exchange!r} is not in config/exchanges.yaml "
-                                 f"({sorted(calendars)})")
+        exchange, cal = _calendar(s.get('exchange'), where, calendars)
         name = _optional_text(s.get('name'), where)
         if not name:
             raise WatchlistError(f"{where}: 'name' is required")
@@ -208,8 +280,10 @@ def parse_watchlist(path: str, calendars: dict[str, ExchangeCalendar]) -> Watchl
             thesis=_optional_text(s.get('thesis'), where),
             horizon=_optional_text(s.get('horizon'), where),
             move_trigger_pct=_trigger(s.get('move_trigger_pct'), where),
+            benchmark=(_benchmark_ref(s.get('benchmark'), where, cal.market, benchmarks)
+                       or default_benchmarks.get(cal.market)),
         ))
-    return Watchlist(tuple(specs), default_trigger)
+    return Watchlist(tuple(specs), default_trigger, tuple(benchmarks.values()))
 
 
 def _utc_stamp(now: datetime | None) -> str:
@@ -224,6 +298,11 @@ def load_watchlist(conn, watchlist: Watchlist, now: datetime | None = None) -> L
     stamp = _utc_stamp(now)
     report = LoadReport()
     with db.transaction(conn):
+        benchmark_ids = {}
+        for b in watchlist.benchmarks:
+            benchmark_ids[b.key], report.benchmarks[b.key] = db.upsert_security(
+                conn, security_key=b.key, market=b.market, exchange=b.exchange, name=b.name,
+                currency=b.currency, timezone=b.timezone, now=stamp)
         kept: set[int] = set()
         for spec in watchlist.securities:
             sid, status = db.upsert_security(
@@ -240,7 +319,11 @@ def load_watchlist(conn, watchlist: Watchlist, now: datetime | None = None) -> L
             report.items[spec.key] = db.upsert_watchlist_item(
                 conn, security_id=sid, thesis=spec.thesis, horizon=spec.horizon,
                 move_trigger_pct=spec.move_trigger_pct, now=stamp)
+            report.benchmark_links[spec.key] = db.set_benchmark(
+                conn, sid, benchmark_ids.get(spec.benchmark), stamp)
             kept.add(sid)
         db.check_symbol_invariants(conn)
         report.deactivated = db.deactivate_items_except(conn, kept, stamp)
+        report.settings['default_move_trigger_pct'] = db.set_setting(
+            conn, 'default_move_trigger_pct', watchlist.default_move_trigger_pct, stamp)
     return report

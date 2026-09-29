@@ -103,8 +103,26 @@ def test_schema_has_every_adr_table(conn):
     assert tables == {
         'security', 'security_symbol', 'watchlist_item', 'source_document', 'event',
         'price_import', 'price_bar', 'coverage_check', 'coverage_span', 'corporate_action', 'explanation',
-        'explanation_evidence', 'feedback', 'ingest_run',
+        'explanation_evidence', 'feedback', 'ingest_run', 'setting', 'brief',
     }
+
+
+def test_v3_database_upgrades_in_place(tmp_path):
+    path = str(tmp_path / 'v3.sqlite3')
+    old = db.connect(path)
+    _load(old, tmp_path, _yaml(), T1)
+    old.execute('DROP TABLE setting')
+    old.execute('DROP TABLE brief')
+    old.execute('PRAGMA user_version = 3')
+    old.close()
+    c = db.connect(path)
+    assert c.execute('PRAGMA user_version').fetchone()[0] == db.SCHEMA_VERSION == 4
+    assert c.execute('SELECT COUNT(*) FROM security').fetchone()[0] == 2        # rows kept
+    assert c.execute('SELECT COUNT(*) FROM brief').fetchone()[0] == 0
+    assert db.effective_trigger(c, _sid(c, 'IN:NSE:TESTIN')) == (None, None)    # set by the next load
+    _load(c, tmp_path, _yaml(), T2)
+    assert db.effective_trigger(c, _sid(c, 'IN:NSE:TESTIN')) == (5.0, 'default')
+    c.close()
 
 
 def test_file_connection_settings_and_idempotent_schema(tmp_path):
@@ -290,3 +308,78 @@ def test_example_watchlist_parses_and_loads(conn):
     assert {s.exchange for s in wl.securities} == {'NSE', 'NYSE'}
     assert wl.default_move_trigger_pct == 5.0
     assert load_watchlist(conn, wl, now=T1).changed
+
+
+# ── Benchmarks and the default trigger (schema v4; ADR §7) ───────────────────
+
+BENCHMARKS = """
+benchmarks:
+  - {key: IN:BENCH:NIFTY, exchange: NSE, name: Test India index}
+  - {key: US:BENCH:SPX, exchange: NYSE, name: Test US index}
+  - {key: US:BENCH:NDX, exchange: NASDAQ, name: Test US tech index}
+"""
+
+
+def _bench_yaml(default_us='US:BENCH:SPX', us_override=None):
+    y = _yaml(extra=BENCHMARKS).replace(
+        'defaults:\n  move_trigger_pct: 5\n',
+        f'defaults:\n  move_trigger_pct: 5\n  benchmark: {{IN: IN:BENCH:NIFTY, US: {default_us}}}\n')
+    if us_override:
+        y = y.replace('    move_trigger_pct: 8\n', f'    move_trigger_pct: 8\n    benchmark: {us_override}\n')
+    return y
+
+
+def _benchmark_of(conn, key):
+    return conn.execute('SELECT b.security_key FROM security s LEFT JOIN security b'
+                        ' ON b.security_id = s.benchmark_security_id WHERE s.security_key = ?', (key,)).fetchone()[0]
+
+
+def test_benchmarks_are_securities_without_a_watchlist_item(conn, tmp_path):
+    report = _load(conn, tmp_path, _bench_yaml(), T1)
+    assert report.benchmarks == {'IN:BENCH:NIFTY': 'inserted', 'US:BENCH:SPX': 'inserted',
+                                 'US:BENCH:NDX': 'inserted'}
+    spx = conn.execute("SELECT * FROM security WHERE security_key = 'US:BENCH:SPX'").fetchone()
+    assert (spx['market'], spx['exchange'], spx['company_id'], spx['currency']) == ('US', 'NYSE', None, 'USD')
+    items = {r[0] for r in conn.execute('SELECT s.security_key FROM watchlist_item JOIN security s USING (security_id)')}
+    assert items == {'IN:NSE:TESTIN', 'US:NASDAQ:TESTUS'}                  # benchmarks are not watched
+    assert _benchmark_of(conn, 'IN:NSE:TESTIN') == 'IN:BENCH:NIFTY'       # market defaults
+    assert _benchmark_of(conn, 'US:NASDAQ:TESTUS') == 'US:BENCH:SPX'
+
+    snapshot = _dump(conn)
+    assert not _load(conn, tmp_path, _bench_yaml(), T2).changed          # idempotent
+    assert _dump(conn) == snapshot
+
+
+def test_stock_benchmark_overrides_the_default_and_can_change(conn, tmp_path):
+    _load(conn, tmp_path, _bench_yaml(), T1)
+    report = _load(conn, tmp_path, _bench_yaml(us_override='US:BENCH:NDX'), T2)
+    assert report.changed and report.benchmark_links['US:NASDAQ:TESTUS'] == 'updated'
+    assert _benchmark_of(conn, 'US:NASDAQ:TESTUS') == 'US:BENCH:NDX'
+    _load(conn, tmp_path, _yaml(), T3)                                    # no benchmarks at all
+    assert _benchmark_of(conn, 'US:NASDAQ:TESTUS') is None
+
+
+def test_default_trigger_is_stored_and_a_stock_override_wins(conn, tmp_path):
+    _load(conn, tmp_path, _yaml(), T1)
+    assert db.effective_trigger(conn, _sid(conn, 'IN:NSE:TESTIN')) == (5.0, 'default')
+    assert db.effective_trigger(conn, _sid(conn, 'US:NASDAQ:TESTUS')) == (8.0, 'stock')
+    report = _load(conn, tmp_path, _yaml().replace('move_trigger_pct: 5\n', 'move_trigger_pct: 4\n'), T2)
+    assert report.settings == {'default_move_trigger_pct': 'updated'}
+    assert db.effective_trigger(conn, _sid(conn, 'IN:NSE:TESTIN')) == (4.0, 'default')
+    _load(conn, tmp_path, _yaml().replace('defaults:\n  move_trigger_pct: 5\n', ''), T3)
+    assert db.effective_trigger(conn, _sid(conn, 'IN:NSE:TESTIN')) == (None, None)
+
+
+@pytest.mark.parametrize('mutate, message', [
+    (lambda y: y.replace('US: US:BENCH:SPX', 'US: US:BENCH:NOPE'), "'US:BENCH:NOPE' is not listed"),
+    (lambda y: y.replace('US: US:BENCH:SPX', 'US: IN:BENCH:NIFTY'), 'is in market IN, not US'),
+    (lambda y: y.replace('{IN: IN:BENCH:NIFTY,', '{UK: IN:BENCH:NIFTY,'), 'must be IN or US'),
+    (lambda y: y.replace('key: US:BENCH:NDX', 'key: US:NASDAQ:TESTUS'), 'duplicate key'),
+    (lambda y: y.replace('exchange: NASDAQ, name: Test US tech index', 'exchange: LSE, name: x'), 'not in config'),
+    (lambda y: y.replace(', name: Test US tech index', ''), "'name' is required"),
+    (lambda y: y.replace('    move_trigger_pct: 8\n', '    move_trigger_pct: 8\n    benchmark: IN:BENCH:NIFTY\n'),
+     'is in market IN, not US'),
+])
+def test_invalid_benchmarks_are_rejected(tmp_path, mutate, message):
+    with pytest.raises(WatchlistError, match=message):
+        parse_watchlist(_write(tmp_path, mutate(_bench_yaml())), CALENDARS)

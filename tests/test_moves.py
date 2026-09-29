@@ -12,7 +12,7 @@ import pytest
 
 from src import cli
 from src.compute.moves import (
-    CALC_VERSION, compute_move, price_claim_lines, triggered,
+    CALC_VERSION, compute_move, price_claim_lines, relative_claim_lines, relative_move, triggered,
 )
 from src.sources.corporate_actions import ActionInputError, import_corporate_actions
 from src.sources.prices_csv import import_price_file
@@ -321,6 +321,82 @@ def test_cli_ingest_then_moves(tmp_path):
 
     code, text = run('moves', '--date', '2026-09-22', '--as-of', '2026-09-22T12:00:00Z')
     assert 'had not closed as of 2026-09-22T12:00:00Z' in text
+
+
+# ── benchmark-relative move (ADR §7; Milestone 4) ────────────────────────────
+
+BENCH = 'US:BENCH:SPX'
+BENCH_WATCHLIST = WATCHLIST.replace('version: 1\n', (
+    'version: 1\ndefaults:\n  benchmark: {US: US:BENCH:SPX}\n'
+    'benchmarks:\n  - {key: US:BENCH:SPX, exchange: NYSE, name: Test US index (synthetic)}\n'))
+
+
+def _bench_store(tmp_path, stock_last=(110.0, 2_000_000), bench_last=(1003.0, 5e9)):
+    conn = new_store(tmp_path, BENCH_WATCHLIST)
+    _load(conn, _series(tmp_path, stock_last, name='stock.csv'))
+    if bench_last is not None:
+        _load(conn, _series(tmp_path, bench_last, key=BENCH, close=1000.0, volume=5e9, name='bench.csv'))
+    return conn
+
+
+def _stored(conn, key, day):
+    return conn.execute('SELECT close_raw FROM price_bar WHERE security_id = ? AND trade_date = ?'
+                        ' ORDER BY import_id DESC LIMIT 1', (sid(conn, key), day.isoformat())).fetchone()[0]
+
+
+def test_relative_move_is_stock_minus_benchmark_recomputed_from_rows(tmp_path):
+    conn = _bench_store(tmp_path)
+    m = _move(conn)
+    rel = relative_move(conn, m, as_of=AFTER_CLOSE, calendars=CALENDARS)
+    stock = _stored(conn, KEY, D) / _stored(conn, KEY, PREV) - 1
+    bench = _stored(conn, BENCH, D) / _stored(conn, BENCH, PREV) - 1
+    assert rel.benchmark_key == BENCH and rel.value == stock - bench                  # exactly
+    assert round(rel.pct, 6) == 9.7
+    lines = relative_claim_lines(rel)
+    assert lines[0] == ('+9.70% market-relative vs US:BENCH:SPX (stock minus benchmark;'
+                        ' not an abnormal return: no factor model)')
+    assert f'benchmark {BENCH}: +0.30% adjusted close-to-close (2026-09-21 to 2026-09-22)' in lines
+    assert any(line.startswith(f'benchmark {BENCH}: trace: close 1,003.00 (2026-09-22) vs 1,000.00') for line in lines)
+    assert any(line.startswith(f'benchmark {BENCH}: Upstream price source: unknown (owner-supplied file bench.csv')
+               for line in lines)
+
+
+def test_relative_move_without_a_benchmark_bar_shows_why_and_no_number(tmp_path):
+    conn = _bench_store(tmp_path, bench_last=None)
+    rel = relative_move(conn, _move(conn), as_of=AFTER_CLOSE, calendars=CALENDARS)
+    assert rel.value is None and rel.note == f'benchmark {BENCH}: stale (no price data)'
+    assert relative_claim_lines(rel) == [f'market-relative move: not available (benchmark {BENCH}: stale (no price data))',
+                                         f'benchmark {BENCH}: stale: no price data; no move computed']
+
+
+def test_relative_move_with_benchmark_missing_provenance_shows_no_number(tmp_path):
+    conn = _bench_store(tmp_path)
+    conn.execute('PRAGMA foreign_keys = OFF')
+    conn.execute('INSERT INTO price_bar (security_id, trade_date, import_id, close_raw, volume)'
+                 ' VALUES (?, ?, 999, 1500, 1)', (sid(conn, BENCH), D.isoformat()))
+    conn.execute('PRAGMA foreign_keys = ON')
+    rel = relative_move(conn, _move(conn), as_of=AFTER_CLOSE, calendars=CALENDARS)
+    assert rel.value is None and 'missing_provenance' in rel.note
+    assert relative_claim_lines(rel)[-1] == f'benchmark {BENCH}: price data missing provenance'
+    assert '1500' not in ' '.join(relative_claim_lines(rel))
+
+
+def test_no_benchmark_configured(tmp_path):
+    conn = new_store(tmp_path)
+    _load(conn, _series(tmp_path, (110.0, 1)))
+    rel = relative_move(conn, _move(conn), as_of=AFTER_CLOSE, calendars=CALENDARS)
+    assert (rel.benchmark_key, rel.value, rel.note) == (None, None, 'no benchmark configured')
+    assert relative_claim_lines(rel) == ['market-relative move: not available (no benchmark configured)']
+
+
+def test_relative_move_reads_the_benchmark_as_of_the_same_time(tmp_path):
+    conn = _bench_store(tmp_path, bench_last=None)
+    late = tmp_path / 'late-bench.csv'
+    late.write_text(HEADER + f'{BENCH},{PREV},,,,1000,1,\n{BENCH},{D},,,,1003,1,\n', encoding='utf-8')
+    _load(conn, late, now=NOW + HOUR)
+    assert relative_move(conn, _move(conn), as_of=AFTER_CLOSE, calendars=CALENDARS).value is None
+    later = T(NOW + HOUR)
+    assert round(relative_move(conn, _move(conn, as_of=later), as_of=later, calendars=CALENDARS).pct, 6) == 9.7
 
 
 def test_calc_version_changes_with_parameters():

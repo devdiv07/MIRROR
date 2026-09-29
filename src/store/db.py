@@ -11,6 +11,10 @@ SQLite store access (ADR 0001 §6).
   insert_price_import(), price_bars_as_of(), upsert_corporate_action(), corporate_actions_as_of()
                        price provenance and as-of readers (ADR §5.1, §7)
   insert_coverage_check(), covered_intervals(), resume_point(), start_ingest_run(), finish_ingest_run()
+  set_setting(), get_setting(), set_benchmark(), effective_trigger()
+                       watchlist-wide settings and per-security benchmarks (schema v4)
+  upsert_explanation(), insert_brief(), previous_brief(), insert_feedback()
+                       what a brief said and when, and the owner's feedback on it (ADR §8, §9)
 
 History rules enforced here, not left to callers:
   - A security's market, exchange, currency and timezone never change under the same key.
@@ -30,7 +34,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from typing import Iterator
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 SCHEMA_PATH = os.path.join(os.path.dirname(__file__), 'schema.sql')
 DEFAULT_DB_PATH = os.path.join('data', 'mirror.sqlite3')
 BUSY_TIMEOUT_MS = 5000
@@ -469,3 +473,100 @@ def finish_ingest_run(conn: sqlite3.Connection, run_id: int, *, finished_at: str
                       records_new: int, error: str | None = None) -> None:
     conn.execute('UPDATE ingest_run SET finished_at = ?, status = ?, records_new = ?, error = ? WHERE run_id = ?',
                  (finished_at, status, records_new, error, run_id))
+
+
+# ── settings, benchmarks and triggers (schema v4) ────────────────────────────
+
+def set_setting(conn: sqlite3.Connection, name: str, value, now: str) -> str:
+    """Store a JSON-serialisable setting. Returns 'inserted' | 'updated' | 'unchanged'."""
+    text = json.dumps(value, sort_keys=True)
+    row = conn.execute('SELECT value FROM setting WHERE name = ?', (name,)).fetchone()
+    if row is not None and row['value'] == text:
+        return 'unchanged'
+    conn.execute('INSERT INTO setting (name, value, updated_at) VALUES (?, ?, ?)'
+                 ' ON CONFLICT (name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
+                 (name, text, now))
+    return 'inserted' if row is None else 'updated'
+
+
+def get_setting(conn: sqlite3.Connection, name: str, default=None):
+    row = conn.execute('SELECT value FROM setting WHERE name = ?', (name,)).fetchone()
+    return default if row is None else json.loads(row['value'])
+
+
+def set_benchmark(conn: sqlite3.Connection, security_id: int, benchmark_id: int | None, now: str) -> str:
+    """Point a security at its benchmark (or none). Returns 'updated' | 'unchanged'."""
+    row = conn.execute('SELECT benchmark_security_id FROM security WHERE security_id = ?', (security_id,)).fetchone()
+    if row['benchmark_security_id'] == benchmark_id:
+        return 'unchanged'
+    conn.execute('UPDATE security SET benchmark_security_id = ?, updated_at = ? WHERE security_id = ?',
+                 (benchmark_id, now, security_id))
+    return 'updated'
+
+
+def effective_trigger(conn: sqlite3.Connection, security_id: int) -> tuple[float | None, str | None]:
+    """The move trigger in percent and where it came from: ('stock' | 'default' | None)."""
+    row = conn.execute('SELECT move_trigger_pct FROM watchlist_item WHERE security_id = ?', (security_id,)).fetchone()
+    if row is not None and row['move_trigger_pct'] is not None:
+        return row['move_trigger_pct'], 'stock'
+    default = get_setting(conn, 'default_move_trigger_pct')
+    return (default, 'default') if default is not None else (None, None)
+
+
+# ── explanations, briefs and feedback (ADR §8, §9) ───────────────────────────
+
+_EXPLANATION_FIELDS = ('move_pct', 'relative_move_pct', 'volume_ratio', 'evidence_label', 'coverage_json',
+                       'missing_json', 'flags_json')
+
+
+def upsert_explanation(conn: sqlite3.Connection, *, security_id: int, session_date: str, as_of: str,
+                       calc_version: str, evidence: list[tuple[int, str, str]], **fields) -> tuple[int, str]:
+    """Record what MIRROR said about one move as of `as_of`. Returns (explanation_id, 'inserted' | 'unchanged').
+
+    `evidence` is [(event_id, timing_tag, role)]. The same (security, session, as_of, calc_version) is
+    computed from the same stored rows, so it must say the same thing; a difference means an input
+    that is not read as of `as_of` changed (a trigger or benchmark in the watchlist file), and the
+    stored record is not rewritten.
+    """
+    values = {k: fields.get(k) for k in _EXPLANATION_FIELDS}
+    row = conn.execute('SELECT * FROM explanation WHERE security_id = ? AND session_date = ? AND as_of = ?'
+                       ' AND calc_version = ?', (security_id, session_date, as_of, calc_version)).fetchone()
+    if row is not None:
+        stored = conn.execute('SELECT event_id, timing_tag, role FROM explanation_evidence'
+                              ' WHERE explanation_id = ? ORDER BY event_id', (row['explanation_id'],)).fetchall()
+        if {k: row[k] for k in _EXPLANATION_FIELDS} == values and [tuple(r) for r in stored] == sorted(evidence):
+            return row['explanation_id'], 'unchanged'
+        raise IdentityConflict(
+            f"explanation #{row['explanation_id']} for security_id {security_id}, session {session_date} as of"
+            f" {as_of} is already recorded with different content; a setting that is not read as of that time"
+            f" (trigger or benchmark) changed since. Use a later --as-of.")
+    cur = conn.execute(
+        'INSERT INTO explanation (security_id, session_date, as_of, calc_version, ' + ', '.join(_EXPLANATION_FIELDS)
+        + ') VALUES (?,?,?,?,' + ','.join('?' * len(_EXPLANATION_FIELDS)) + ')',
+        (security_id, session_date, as_of, calc_version, *values.values()))
+    conn.executemany('INSERT INTO explanation_evidence (explanation_id, event_id, timing_tag, role) VALUES (?,?,?,?)',
+                     [(cur.lastrowid, e, tag, role) for e, tag, role in evidence])
+    return cur.lastrowid, 'inserted'
+
+
+def insert_brief(conn: sqlite3.Connection, *, as_of: str, window_start: str, window_end: str, created_at: str,
+                 path: str | None, content_sha256: str, calc_version: str) -> int:
+    return conn.execute(
+        'INSERT INTO brief (as_of, window_start, window_end, created_at, path, content_sha256, calc_version)'
+        ' VALUES (?,?,?,?,?,?,?)',
+        (as_of, window_start, window_end, created_at, path, content_sha256, calc_version)).lastrowid
+
+
+def previous_brief(conn: sqlite3.Connection, window_end: str, as_of: str) -> sqlite3.Row | None:
+    """The latest brief recorded by `as_of` whose window ended before `window_end`. A rerun for the same
+    window end therefore finds the same predecessor, and gets the same window."""
+    return conn.execute('SELECT * FROM brief WHERE window_end < ? AND created_at <= ?'
+                        ' ORDER BY window_end DESC, brief_id DESC LIMIT 1', (window_end, as_of)).fetchone()
+
+
+def insert_feedback(conn: sqlite3.Connection, *, created_at: str, target_type: str, target_id: int, kind: str,
+                    note: str | None = None, new_value: str | None = None) -> int:
+    """Append one feedback row. Feedback is never updated or deleted (ADR §9)."""
+    return conn.execute(
+        'INSERT INTO feedback (created_at, target_type, target_id, kind, note, new_value) VALUES (?,?,?,?,?,?)',
+        (created_at, target_type, target_id, kind, note, new_value)).lastrowid

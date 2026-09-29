@@ -16,7 +16,8 @@ MIRROR command line (Milestones 2-3).
 
   python -m src.cli moves --date 2026-09-22 [--as-of <time>]
       Per active security: the adjusted move for that session as of --as-of, whether it crosses the
-      stock's trigger, and every price claim with its trace and upstream source (ADR §5.1, §7).
+      stock's trigger (its own, else the watchlist default), the market-relative move against its
+      benchmark, and every price claim with its trace and upstream source (ADR §5.1, §7).
 
 Times: ISO 8601. Without an offset they are read as Asia/Kolkata (the owner's clock).
 All commands take --db (default data/mirror.sqlite3).
@@ -155,18 +156,20 @@ def cmd_moves(args, conn, now: datetime, out, http_get: Callable, utcnow: Callab
     calendars = load_calendars(args.exchanges)
     print(f"MIRROR moves for session {day} as of {as_of} ({moves.CALC_VERSION})", file=out)
     for s in _active_securities(conn):
-        trigger = conn.execute('SELECT move_trigger_pct FROM watchlist_item WHERE security_id = ?',
-                               (s['security_id'],)).fetchone()[0]
+        trigger, origin = db.effective_trigger(conn, s['security_id'])
         try:
             m = moves.compute_move(conn, s['security_id'], day, as_of=as_of, calendars=calendars)
         except ValueError as e:                              # the session had not closed as of --as-of
             print(f"\n{s['security_key']}  {s['name']}\n  {e}", file=out)
             continue
         card = 'CARD' if moves.triggered(m, trigger) else 'no card'
-        why = f"trigger {trigger:g}%" if trigger is not None else 'no trigger set'
+        why = f"trigger {trigger:g}% ({origin})" if trigger is not None else 'no trigger set'
         print(f"\n{s['security_key']}  {s['name']}  [{m.status}; {card}, {why}]", file=out)
         for line in moves.price_claim_lines(m):
             print(f"  {line}", file=out)
+        if m.status == 'computed':
+            for line in moves.relative_claim_lines(moves.relative_move(conn, m, as_of=as_of, calendars=calendars)):
+                print(f"  {line}", file=out)
     return 0
 
 

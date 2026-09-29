@@ -20,11 +20,29 @@
 #                     a new period starting that day. Old periods are never edited or removed.
 #   thesis, horizon   Your saved thesis. Edits are logged, so earlier versions stay in the history.
 #   move_trigger_pct  Optional per-stock override of defaults.move_trigger_pct.
+#   benchmark         Optional per-stock override of defaults.benchmark: the key of an entry under
+#                     `benchmarks`, in the same market. Used for the market-relative move (ADR §7).
+#
+# Benchmarks
+#   Securities you import prices for but do not watch: no filings are fetched for them and no
+#   coverage is required. Give each a key, an exchange (for its calendar) and a name. Their prices
+#   come in through the same price CSVs, so their upstream source is shown, or "unknown".
 
 version: 1
 
 defaults:
   move_trigger_pct: 5.0      # your preference, not a validated market threshold
+  benchmark:                 # per market; a stock's own `benchmark` wins
+    IN: IN:BENCH:EXAMPLEIDX
+    US: US:BENCH:EXAMPLEIDX
+
+benchmarks:
+  - key: IN:BENCH:EXAMPLEIDX
+    exchange: NSE
+    name: Example India index (placeholder)
+  - key: US:BENCH:EXAMPLEIDX
+    exchange: NYSE
+    name: Example US index (placeholder)
 
 securities:
   - key: IN:NSE:EXAMPLEIN

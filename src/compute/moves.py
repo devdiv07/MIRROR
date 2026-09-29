@@ -1,5 +1,5 @@
 """
-Adjusted daily moves (ADR 0001 §5.1, §7; Milestone 3).
+Adjusted daily moves and benchmark-relative moves (ADR 0001 §5.1, §7; Milestones 3 and 4).
 
 compute_move(conn, security_id, day, as_of=..., calendars=...) -> Move. It is deterministic and reads
 only what was stored by `as_of`: bars from the newest import with imported_at <= as_of
@@ -25,7 +25,12 @@ Deliberate choices beyond ADR §7 (recorded in the ADR's Milestone 3 amendment):
   - adjustment_mismatch compares returns: |r_D - vendor r_D| > 0.5 percentage points.
   - calc_version is MOVES_VERSION plus a hash of PARAMS, not `git describe`. It changes when the
     formula or a parameter changes, not on every unrelated commit.
-The benchmark-relative move (ADR §7) is left for Milestone 4, where cases A4 and R2 need it.
+
+relative_move(conn, move, as_of=..., calendars=...) -> RelativeMove (Milestone 4):
+  relative = r_D - r_benchmark,D, with the benchmark's move computed by compute_move under the same
+  rules and as-of time. It is "market-relative", not an abnormal return: no factor model is claimed.
+  It has a value only when both moves are 'computed'; otherwise `note` says why, and the benchmark's
+  own status (stale, missing provenance, ...) is shown instead of a number.
 """
 
 from __future__ import annotations
@@ -209,6 +214,54 @@ def _volume_ratio(out: Move, cal: ExchangeCalendar, day: date, bars: dict, actio
         out.volume_note = 'zero_median'
         return
     out.volume_ratio = vol / median
+
+
+@dataclass
+class RelativeMove:
+    """The benchmark-relative move of one session (ADR §7)."""
+    benchmark_key: str | None
+    benchmark: Move | None                  # the benchmark's own move, with its trace and provenance
+    value: float | None = None              # r_D - r_benchmark,D as a fraction; None unless both computed
+    note: str = ''                          # why there is no value
+
+    @property
+    def pct(self) -> float | None:
+        return None if self.value is None else self.value * 100
+
+
+def relative_move(conn, move: Move, *, as_of: str, calendars: dict[str, ExchangeCalendar]) -> RelativeMove:
+    row = conn.execute('SELECT b.security_id, b.security_key FROM security s JOIN security b'
+                       ' ON b.security_id = s.benchmark_security_id WHERE s.security_id = ?',
+                       (move.security_id,)).fetchone()
+    if row is None:
+        return RelativeMove(None, None, note='no benchmark configured')
+    out = RelativeMove(row['security_key'], None)
+    try:
+        out.benchmark = compute_move(conn, row['security_id'], date.fromisoformat(move.session_date),
+                                     as_of=as_of, calendars=calendars)
+    except ValueError as e:                              # the benchmark's session had not closed
+        out.note = f"benchmark {out.benchmark_key}: {e}"
+        return out
+    if out.benchmark.status != 'computed':
+        detail = out.benchmark.detail or out.benchmark.status
+        out.note = f"benchmark {out.benchmark_key}: {out.benchmark.status} ({detail})"
+    elif move.status != 'computed':
+        out.note = f"no computed move for the stock ({move.status})"
+    else:
+        out.value = move.move - out.benchmark.move
+    return out
+
+
+def relative_claim_lines(rel: RelativeMove) -> list[str]:
+    """The market-relative claim, then the benchmark's own price claims with their provenance."""
+    if rel.value is None:
+        lines = [f"market-relative move: not available ({rel.note})"]
+    else:
+        lines = [f"{rel.pct:+.2f}% market-relative vs {rel.benchmark_key} (stock minus benchmark;"
+                 f" not an abnormal return: no factor model)"]
+    if rel.benchmark is not None:
+        lines.extend(f"benchmark {rel.benchmark_key}: {line}" for line in price_claim_lines(rel.benchmark))
+    return lines
 
 
 def triggered(move: Move, trigger_pct: float | None) -> bool:

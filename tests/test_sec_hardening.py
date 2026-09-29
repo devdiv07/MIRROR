@@ -471,7 +471,7 @@ def test_v2_database_upgrades_and_its_partial_checks_cover_nothing(tmp_path):
     old.close()
 
     conn = db.connect(path)
-    assert conn.execute('PRAGMA user_version').fetchone()[0] == db.SCHEMA_VERSION == 3
+    assert conn.execute('PRAGMA user_version').fetchone()[0] == db.SCHEMA_VERSION
     assert conn.execute('SELECT COUNT(*) FROM coverage_span').fetchone()[0] == 0
     assert db.resume_point(conn, 1, 'SEC_EDGAR') == 'A'                  # its whole window is retried
     conn.close()
