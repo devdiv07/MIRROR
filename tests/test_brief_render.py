@@ -15,15 +15,19 @@ import csv
 import io
 import os
 import re
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
 
 from src import cli
+from src.brief import assemble, render_markdown
 from src.sources import sec_submissions
+from src.sources.prices_csv import import_price_file
 from src.store import db
-from tests.support import BRIEF_WATCHLIST, NOW, ROOT, FakeClock, FakeHttp, no_sleep, price_csv
+from tests.support import (
+    BRIEF_WATCHLIST, CALENDARS, NOW, ROOT, FakeClock, FakeHttp, new_store, no_sleep, price_csv,
+)
 
 T = db.utc_iso
 GOLDEN = ROOT / 'tests' / 'fixtures' / 'briefs' / 'golden.md'
@@ -307,3 +311,18 @@ def test_bad_brief_options(tmp_path, capsys, argv, message):
     assert cli.main(['--db', r.db, 'brief', '--out-dir', str(tmp_path / 'b'), *argv], now=T2,
                     out=io.StringIO()) == 2
     assert message in capsys.readouterr().err
+
+
+def test_uncovered_calendar_year_in_the_evidence_window_is_stated_not_fatal(tmp_path):
+    conn = new_store(tmp_path, BRIEF_WATCHLIST)
+    p = tmp_path / 'jan.csv'
+    p.write_bytes(b'security_key,trade_date,open,high,low,close,volume,adj_close\n'
+                  b'US:NYSE:TQC,2026-01-02,,,,100,1000,\nUS:NYSE:TQC,2026-01-05,,,,110,1000,\n')
+    import_price_file(conn, str(p), now=NOW, calendars=CALENDARS)
+    b = assemble.build_brief(conn, as_of=T(NOW), calendars=CALENDARS, through=T(NOW),
+                             session_date=date(2026, 1, 5))     # the evidence window starts in 2025
+    tqc = next(s for s in b.securities if s.security['security_key'] == 'US:NYSE:TQC')
+    assert tqc.card and tqc.explanation is None and '2025' in tqc.note
+    card = _card(render_markdown.render(b), 'US:NYSE:TQC')
+    assert card.split('\n\n')[1].startswith('> ⚠ EVIDENCE NOT EVALUATED: ')
+    assert '+10.00% adjusted close-to-close (2026-01-02 to 2026-01-05)' in card and 'Evidence label' not in card

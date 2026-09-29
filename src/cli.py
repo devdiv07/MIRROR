@@ -216,6 +216,8 @@ def _card_summary(s) -> str:
         return f"no move ({s.note})"
     if s.explanation is not None:
         return f"session {s.session_date}: card, {s.explanation.label} (explanation #{s.explanation.explanation_id})"
+    if s.card and s.move.status == 'computed':
+        return f"session {s.session_date}: card, {s.note}"
     return f"session {s.session_date}: {'card, held' if s.card else s.move.status}"
 
 

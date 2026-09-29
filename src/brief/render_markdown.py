@@ -171,6 +171,10 @@ def _card(s: SecurityBrief) -> list[str]:
     title = f"### {sec['security_key']} — {sec['name']} · session {s.session_date}"
     if m.status == 'held':
         return [title + ' · HELD', ''] + [f"- {line}" for line in moves.price_claim_lines(m)] + ['']
+    if x is None:                                # no label can be given: say why, show only the facts
+        return ([title, '', f"> ⚠ EVIDENCE NOT EVALUATED: {s.note}", '', '**Observed facts**', '']
+                + [f"- {line}" for line in moves.price_claim_lines(m)]
+                + [f"- {line}" for line in moves.relative_claim_lines(s.relative)] + [''])
     out = [f"{title} · explanation #{x.explanation_id}", '']
     if x.banner:
         out += [f"> {line}" for line in x.banner] + ['']
@@ -222,7 +226,9 @@ def _price_line(s: SecurityBrief) -> str:
     m, (pct, origin) = s.move, s.trigger
     when = f"session {s.session_date}, prices as of {m.price_as_of or 'none'}"
     if m.status == 'computed':
-        if s.card:
+        if s.card and s.explanation is None:
+            what = 'card above; evidence not evaluated'
+        elif s.card:
             what = f"card above (explanation #{s.explanation.explanation_id})"
         elif pct is None:
             what = 'computed; no move trigger set (see `moves`)'

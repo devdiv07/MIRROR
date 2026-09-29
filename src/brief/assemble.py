@@ -55,7 +55,7 @@ class SecurityBrief:
     move: Move | None = None
     relative: RelativeMove | None = None
     explanation: Explanation | None = None
-    note: str = ''                          # why there is no session or move
+    note: str = ''                          # why there is no session, move or explanation
 
     @property
     def card(self) -> bool:
@@ -174,8 +174,11 @@ def build_brief(conn, *, as_of: str, calendars: dict[str, ExchangeCalendar], thr
         if sb.move.status == 'computed':
             sb.relative = moves.relative_move(conn, sb.move, as_of=as_of, calendars=calendars)
             if sb.card:
-                sb.explanation = evidence.explain(conn, sid, sb.move, sb.relative, as_of=as_of,
-                                                  calendars=calendars, trigger=sb.trigger)
+                try:
+                    sb.explanation = evidence.explain(conn, sid, sb.move, sb.relative, as_of=as_of,
+                                                      calendars=calendars, trigger=sb.trigger)
+                except CalendarNotCovered as e:      # the evidence window reaches an unconfigured year
+                    sb.note = f"evidence not evaluated: {e}"
 
     markets = {s.security['market'] for s in securities}
     return Brief(as_of, through, since, dict(previous) if previous else None, securities, origin,
