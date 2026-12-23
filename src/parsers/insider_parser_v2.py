@@ -49,7 +49,10 @@ _LEGACY_CIK_MAP = {
 }
 
 BUY_CODES  = {'P'}
-SELL_CODES = {'S', 'F'}
+SELL_CODES = {'S'}
+# F = shares withheld by the issuer to pay tax or an exercise price. Not an
+# open-market sale: kept as its own type so holdings stay right, never scored.
+TAX_WITHHOLD_CODES = {'F'}
 
 
 def _safe_float(elem) -> float:
@@ -243,7 +246,7 @@ def _parse_transaction_block(
         return transactions
     code = code_el.text.strip()
 
-    if code not in BUY_CODES and code not in SELL_CODES:
+    if code not in BUY_CODES | SELL_CODES | TAX_WITHHOLD_CODES:
         return transactions  # Skip awards, exercises, gifts, etc.
 
     # Transaction date
@@ -273,9 +276,13 @@ def _parse_transaction_block(
     if code in BUY_CODES:
         tx_type      = 'BUY'
         dollar_value = shares * price
-    else:
+    elif code in SELL_CODES:
         tx_type      = 'SELL'
         dollar_value = -(shares * price)
+    else:
+        # No cash reaches the insider; shares and price still record the amount.
+        tx_type      = 'TAX_WITHHOLD'
+        dollar_value = 0.0
 
     transactions.append({
         'ticker':                          ticker,
@@ -344,16 +351,18 @@ def parse_all_filings(filings_csv_path='data/insider_filings.csv'):
             error_count += 1
             buy_count  = 0
             sell_count = 0
+            tax_count  = 0
         else:
             tx_list    = parse_form4_xml(xml_text, ticker, filing_date)
             buy_count  = sum(1 for t in tx_list if t['transaction_type'] == 'BUY')
             sell_count = sum(1 for t in tx_list if t['transaction_type'] == 'SELL')
+            tax_count  = sum(1 for t in tx_list if t['transaction_type'] == 'TAX_WITHHOLD')
             all_transactions.extend(tx_list)
 
         doc_label = document.split('/')[-1]
         print(
             f"[{idx+1:3}/{total}] {ticker:6} {filing_date}  "
-            f"{buy_count}B / {sell_count}S  {doc_label}"
+            f"{buy_count}B / {sell_count}S / {tax_count}F  {doc_label}"
         )
 
         time.sleep(0.15)
@@ -371,12 +380,13 @@ def parse_all_filings(filings_csv_path='data/insider_filings.csv'):
 
     buy_total  = (df['transaction_type'] == 'BUY').sum()
     sell_total = (df['transaction_type'] == 'SELL').sum()
+    tax_total  = (df['transaction_type'] == 'TAX_WITHHOLD').sum()
     with_ownership = df['shares_owned_after_transaction'].notna().sum()
 
     print("\n" + "=" * 60)
     print(f"Filings processed       : {total}")
     print(f"Fetch errors            : {error_count}")
-    print(f"Transactions saved      : {len(df)}  ({buy_total} BUY, {sell_total} SELL)")
+    print(f"Transactions saved      : {len(df)}  ({buy_total} BUY, {sell_total} SELL, {tax_total} TAX_WITHHOLD)")
     print(f"With ownership data     : {with_ownership} ({100*with_ownership/len(df):.0f}%)")
     print("Saved to                : data/insider_transactions.csv")
     print("=" * 60)

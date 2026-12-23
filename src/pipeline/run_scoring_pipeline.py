@@ -12,6 +12,16 @@ from src.enrichment.enrich_tenb51 import enrich_tenb51
 from src.scoring.aggregator import aggregate, explain, load_config
 from src.scoring import cluster  # triggers @register_scorer decorators
 
+
+def direction_signal(transaction_type, magnitude: float) -> float:
+    """BUY keeps the magnitude, SELL negates it, anything else (TAX_WITHHOLD) scores 0.0."""
+    if transaction_type == 'BUY':
+        return magnitude
+    if transaction_type == 'SELL':
+        return -magnitude
+    return 0.0
+
+
 def main():
     print("=" * 80)
     print("MIRROR - Phase 2 Insider Signal Pipeline")
@@ -53,16 +63,15 @@ def main():
     # Apply aggregator to each row
     df['signal_magnitude'] = df.apply(lambda row: aggregate(row, config), axis=1)
 
-    # Apply transaction direction: negate magnitude for SELL transactions
-    # This represents: positive magnitude = more important signal
-    # + direction (BUY = +, SELL = -) indicates the signal type
+    # Apply transaction direction: BUY = +, SELL = -. TAX_WITHHOLD (code F)
+    # is not an open-market trade and gets 0.0, not a negated magnitude.
     df['conviction_signal'] = df.apply(
-        lambda row: row['signal_magnitude'] if row['transaction_type'] == 'BUY' 
-                   else -row['signal_magnitude'],
+        lambda row: direction_signal(row['transaction_type'], row['signal_magnitude']),
         axis=1
     )
+    n_tax = int((df['transaction_type'] == 'TAX_WITHHOLD').sum())
 
-    print(f"\n  Scored {len(df)} transactions")
+    print(f"\n  Scored {len(df)} transactions ({n_tax} TAX_WITHHOLD rows set to 0.0)")
 
     # Display top signals
     print("\n" + "=" * 80)
@@ -126,8 +135,10 @@ def main():
     print(f"Moderate bullish signals (0.30-0.50): {len(df[(df['conviction_signal'] > 0.30) & (df['conviction_signal'] <= 0.50)])}")
     print(f"Moderate bearish signals (-0.50 to -0.30): {len(df[(df['conviction_signal'] < -0.30) & (df['conviction_signal'] >= -0.50)])}")
     print(f"Strong bearish signals (<-0.50): {len(df[df['conviction_signal'] < -0.50])}")
-    print(f"Mean conviction signal: {df['conviction_signal'].mean():.3f}")
-    print(f"Std dev: {df['conviction_signal'].std():.3f}")
+    directional = df.loc[df['transaction_type'].isin(['BUY', 'SELL']), 'conviction_signal']
+    print(f"TAX_WITHHOLD rows (not scored): {n_tax}")
+    print(f"Mean conviction signal (BUY/SELL): {directional.mean():.3f}")
+    print(f"Std dev (BUY/SELL): {directional.std():.3f}")
 
     print("\n" + "=" * 80)
     print(f"Pipeline complete! {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")

@@ -30,11 +30,13 @@ COMPANY_CIK_MAP = {
 # Only open-market transactions carry a real price signal.
 #   P = open-market Purchase → insider paid market price → strong bullish signal
 #   S = open-market Sale
-#   F = Tax withholding (shares sold to cover taxes — still real selling)
+#   F = Shares withheld by the issuer to pay tax or an exercise price. Not an
+#       open-market sale: kept as TAX_WITHHOLD so holdings stay right, never scored.
 # Skipped: A (award), M (option exercise), G (gift), D (disposition), J (other)
 # Skipped transactions don't reflect the insider's opinion of fair value.
 BUY_CODES  = {'P'}
-SELL_CODES = {'S', 'F'}
+SELL_CODES = {'S'}
+TAX_WITHHOLD_CODES = {'F'}
 
 
 def build_filing_url(cik_str, accession_number, document_filename):
@@ -119,7 +121,7 @@ def parse_form4_xml(xml_text, ticker, filing_date):
             continue
         code = code_el.text.strip()
 
-        if code not in BUY_CODES and code not in SELL_CODES:
+        if code not in BUY_CODES | SELL_CODES | TAX_WITHHOLD_CODES:
             continue  # Skip awards, exercises, gifts — not market conviction
 
         # Transaction date (fall back to the filing date if field is missing)
@@ -152,9 +154,13 @@ def parse_form4_xml(xml_text, ticker, filing_date):
         if code in BUY_CODES:
             tx_type     = 'BUY'
             dollar_value = shares * price
-        else:
+        elif code in SELL_CODES:
             tx_type     = 'SELL'
             dollar_value = -(shares * price)
+        else:
+            # No cash reaches the insider; shares and price still record the amount.
+            tx_type     = 'TAX_WITHHOLD'
+            dollar_value = 0.0
 
         transactions.append({
             'ticker':           ticker,
@@ -213,16 +219,18 @@ def parse_all_filings(filings_csv_path='data/insider_filings.csv'):
             error_count += 1
             buy_count  = 0
             sell_count = 0
+            tax_count  = 0
         else:
             tx_list    = parse_form4_xml(xml_text, ticker, filing_date)
             buy_count  = sum(1 for t in tx_list if t['transaction_type'] == 'BUY')
             sell_count = sum(1 for t in tx_list if t['transaction_type'] == 'SELL')
+            tax_count  = sum(1 for t in tx_list if t['transaction_type'] == 'TAX_WITHHOLD')
             all_transactions.extend(tx_list)
 
         doc_label = document.split('/')[-1]
         print(
             f"[{idx+1:3}/{total}] {ticker:6} {filing_date}  "
-            f"{buy_count}B / {sell_count}S  {doc_label}"
+            f"{buy_count}B / {sell_count}S / {tax_count}F  {doc_label}"
         )
 
         time.sleep(0.15)  # SEC rate limit — stay well under 10 req/sec
@@ -240,11 +248,12 @@ def parse_all_filings(filings_csv_path='data/insider_filings.csv'):
 
     buy_total  = (df['transaction_type'] == 'BUY').sum()
     sell_total = (df['transaction_type'] == 'SELL').sum()
+    tax_total  = (df['transaction_type'] == 'TAX_WITHHOLD').sum()
 
     print("\n" + "=" * 60)
     print(f"Filings processed : {total}")
     print(f"Fetch errors      : {error_count}")
-    print(f"Transactions saved: {len(df)}  ({buy_total} BUY, {sell_total} SELL)")
+    print(f"Transactions saved: {len(df)}  ({buy_total} BUY, {sell_total} SELL, {tax_total} TAX_WITHHOLD)")
     print("Saved to          : data/insider_transactions.csv")
     print("=" * 60)
 
