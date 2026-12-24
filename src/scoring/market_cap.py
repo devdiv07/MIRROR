@@ -17,7 +17,7 @@ Signal mapping:
     > 0.001% → 0.2
     else    →  0.0   (noise)
 
-Direction is handled by conviction; this scorer returns [0, 1].
+The aggregator applies direction; this scorer returns [0, 1].
 
 Requires enrich_market_context.py to have run (adds 'market_cap' column).
 """

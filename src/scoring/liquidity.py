@@ -17,7 +17,7 @@ Signal mapping:
     > 0.01% → 0.2
     else   →  0.0   (invisible in the flow)
 
-Direction comes from conviction scorer; this returns [0, 1].
+The aggregator applies direction; this returns [0, 1].
 
 Requires enrich_market_context.py to have run (adds 'avg_30d_dollar_volume').
 """

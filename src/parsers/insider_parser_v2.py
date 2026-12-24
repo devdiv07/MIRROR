@@ -396,7 +396,7 @@ if __name__ == "__main__":
     if not df.empty:
         # Phase 1 demo: enrich -> score -> show top signals
         from enrich_ownership import enrich_ownership
-        from scoring.aggregator import aggregate, load_config
+        from scoring.aggregator import aggregate, direction_signal, load_config
 
         print("\n=== ENRICHING OWNERSHIP DATA ===\n")
         enriched = enrich_ownership(df)
@@ -414,7 +414,8 @@ if __name__ == "__main__":
             'conviction_score': config.get('conviction_score', {'weight': 0.30, 'enabled': True}),
         }
         enriched['conviction_signal'] = enriched.apply(
-            lambda row: aggregate(row.to_dict(), config=minimal_config), axis=1
+            lambda row: direction_signal(row['transaction_type'],
+                                         aggregate(row.to_dict(), config=minimal_config)), axis=1
         )
 
         # Show top signals

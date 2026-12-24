@@ -1,14 +1,24 @@
 """
 Signal aggregator.
 
-Reads SCORER_REGISTRY + SCORING_CONFIG, applies all enabled scorers,
-sums weighted outputs, clips to [-1, +1].
+Reads SCORER_REGISTRY + SCORING_CONFIG and applies all enabled scorers:
+
+    magnitude = clip(Q - P, 0, 1)
+        Q = sum of weight * score over scorers with weight >= 0
+        P = sum of |weight| * score over penalties (weight < 0)
+    signal    = direction_signal(transaction_type, magnitude)
+
+Scorers return [0, 1] and never carry a direction (contributing.md, "How to add
+a new scorer"). Penalties shrink the magnitude and stop at zero, so they cannot
+turn a sale into a bullish signal. Direction is applied once, in direction_signal().
 
 The config is the single source of truth for weights. To A/B test,
 edit config/scoring.yaml and re-run. No code changes needed.
 """
 
 from __future__ import annotations
+import math
+import warnings
 from typing import Dict, Any
 from .registry import SCORER_REGISTRY
 
@@ -67,12 +77,37 @@ def load_config(config_path: str = None) -> Dict[str, Dict[str, Any]]:
         return DEFAULT_CONFIG.copy()
 
 
+# Scorers already reported by _unit_score(), so a bad scorer warns once, not once per row.
+_warned_scorers: set[str] = set()
+
+
+def _unit_score(name: str, score: float) -> float:
+    """Hold a scorer to its [0, 1] contract: NaN becomes 0.0, anything outside is clamped."""
+    if 0.0 <= score <= 1.0:
+        return score
+    fixed = 0.0 if math.isnan(score) else max(0.0, min(1.0, score))
+    if name not in _warned_scorers:
+        _warned_scorers.add(name)
+        warnings.warn(f"Scorer '{name}' returned {score}, outside [0, 1]; using {fixed}. "
+                      "Further bad values from this scorer are corrected without a warning.")
+    return fixed
+
+
+def direction_signal(transaction_type, magnitude: float) -> float:
+    """BUY keeps the magnitude, SELL negates it, anything else (TAX_WITHHOLD) scores 0.0."""
+    if transaction_type == 'BUY':
+        return magnitude
+    if transaction_type == 'SELL' and magnitude:  # a zero magnitude stays 0.0, not -0.0
+        return -magnitude
+    return 0.0
+
+
 def aggregate(row: dict, config: Dict[str, Dict[str, Any]] = None) -> float:
     """
-    Compute the final signal for one transaction row.
+    Compute the unsigned signal magnitude for one transaction row.
 
     Returns:
-        float clipped to [-1.0, +1.0]
+        float in [0.0, 1.0]. Pass it to direction_signal() for the signed signal.
     """
     # Data-quality gate: entity filers (ESPP trusts, 401k plans, index funds)
     # are non-discretionary and carry zero information about insider sentiment.
@@ -111,16 +146,10 @@ def aggregate(row: dict, config: Dict[str, Dict[str, Any]] = None) -> float:
             continue
 
         weight = config[name].get('weight', scorer_cfg['weight'])
-        score = scorer_cfg['fn'](row)
+        raw += weight * _unit_score(name, scorer_cfg['fn'](row))
 
-        # Clamp individual scorer output to [-1, +1] to prevent
-        # one broken scorer from blowing up the total
-        score = max(-1.0, min(1.0, score))
-
-        raw += weight * score
-
-    # Final clip
-    return max(-1.0, min(1.0, raw))
+    # Penalties stop at zero: they shrink a signal, they never reverse it
+    return max(0.0, min(1.0, raw))
 
 
 def explain(row: dict, config: Dict[str, Dict[str, Any]] = None) -> dict:
@@ -128,10 +157,13 @@ def explain(row: dict, config: Dict[str, Dict[str, Any]] = None) -> dict:
     Debug helper — returns the contribution of each scorer for one row.
 
     Use this to understand why a transaction got the signal it did.
+
+    Contributions are before direction: they add up to signal_magnitude (after
+    its clip to [0, 1]). final_signal is that magnitude with direction applied.
     """
     # Mirror the entity-filer gate from aggregate()
     if row.get('is_company', False):
-        return {'contributions': {}, 'final_signal': 0.0, 'gated': 'entity_filer'}
+        return {'contributions': {}, 'signal_magnitude': 0.0, 'final_signal': 0.0, 'gated': 'entity_filer'}
 
     if config is None:
         config = DEFAULT_CONFIG
@@ -159,13 +191,16 @@ def explain(row: dict, config: Dict[str, Dict[str, Any]] = None) -> dict:
             continue
 
         weight = config[name].get('weight', scorer_cfg['weight'])
-        score = scorer_cfg['fn'](row)
-        score = max(-1.0, min(1.0, score))
+        score = _unit_score(name, scorer_cfg['fn'](row))
         contributions[name] = {
             'raw_score': score,
             'weight': weight,
             'contribution': weight * score,
         }
 
-    final = aggregate(row, config)
-    return {'contributions': contributions, 'final_signal': final}
+    magnitude = aggregate(row, config)
+    return {
+        'contributions': contributions,
+        'signal_magnitude': magnitude,
+        'final_signal': direction_signal(row.get('transaction_type'), magnitude),
+    }

@@ -9,17 +9,8 @@ from datetime import datetime
 from src.enrichment.enrich_ownership import enrich_ownership
 from src.enrichment.enrich_market_context import enrich_market_context
 from src.enrichment.enrich_tenb51 import enrich_tenb51
-from src.scoring.aggregator import aggregate, explain, load_config
+from src.scoring.aggregator import aggregate, direction_signal, explain, load_config
 from src.scoring import cluster  # triggers @register_scorer decorators
-
-
-def direction_signal(transaction_type, magnitude: float) -> float:
-    """BUY keeps the magnitude, SELL negates it, anything else (TAX_WITHHOLD) scores 0.0."""
-    if transaction_type == 'BUY':
-        return magnitude
-    if transaction_type == 'SELL':
-        return -magnitude
-    return 0.0
 
 
 def main():
@@ -95,7 +86,7 @@ def main():
 
         # Show detailed breakdown
         breakdown = explain(row, config)
-        print("   Breakdown:")
+        print("   Breakdown (magnitude, before direction):")
         for scorer_name, details in breakdown['contributions'].items():
             if details['raw_score'] != 0:
                 print(f"      {scorer_name:20} raw={details['raw_score']:6.3f} × weight={details['weight']:6.2f} = {details['contribution']:6.3f}")
@@ -109,7 +100,7 @@ def main():
 
         # Show detailed breakdown
         breakdown = explain(row, config)
-        print("   Breakdown:")
+        print("   Breakdown (magnitude, before direction):")
         for scorer_name, details in breakdown['contributions'].items():
             if details['raw_score'] != 0:
                 print(f"      {scorer_name:20} raw={details['raw_score']:6.3f} × weight={details['weight']:6.2f} = {details['contribution']:6.3f}")

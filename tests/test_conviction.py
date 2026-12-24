@@ -27,14 +27,14 @@ def test_buy_high_conviction_non_routine():
 
 
 def test_sell_high_conviction_non_routine():
-    """An opportunistic sell of 80% of position: loud bearish."""
+    """An opportunistic sell of 80% of position: strong. The aggregator makes it bearish."""
     row = {
         'transaction_type': 'SELL',
         'pct_holdings_transacted': 0.8,
         'is_routine_insider': False,
     }
     result = score_conviction(row)
-    assert result == -0.8, f"Expected -0.8, got {result}"
+    assert result == 0.8, f"Expected 0.8, got {result}"
     print(f"  PASS: sell 80% non-routine -> {result}")
 
 
@@ -46,7 +46,7 @@ def test_routine_sell_muted():
         'is_routine_insider': True,
     }
     result = score_conviction(row)
-    assert abs(result - (-0.09)) < 1e-9, f"Expected -0.09, got {result}"
+    assert abs(result - 0.09) < 1e-9, f"Expected 0.09, got {result}"
     print(f"  PASS: routine sell 30% -> {result}")
 
 
@@ -117,8 +117,7 @@ def test_symmetry_no_buy_sell_bias_in_conviction():
     buy_score = score_conviction(buy)
     sell_score = score_conviction(sell)
     assert buy_score == 0.4
-    assert sell_score == -0.4
-    assert abs(buy_score) == abs(sell_score)
+    assert sell_score == 0.4
     print(f"  PASS: symmetric -> buy={buy_score}, sell={sell_score}")
 
 

@@ -22,7 +22,7 @@ Signal mapping:
     2 insiders   →  0.40
     1 insider    →  0.10   (baseline — no cluster bonus)
 
-Direction still comes from conviction; this scorer returns [0, 1].
+The aggregator applies direction; this scorer returns [0, 1].
 
 NOTE: This scorer requires the full transactions DataFrame to be passed
 alongside the row. The aggregator calls score_cluster(row) but the
