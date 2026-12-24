@@ -78,7 +78,7 @@ Work directly on `main` in small commits. Check CI and the named ADR cases after
 
 ## Parked research track — insider signal
 
-This track does not run in parallel with the slice. When it resumes, it starts with the **verified defects** in [ADR §12](adr/0001-watchlist-event-foundation.md#12-separate-track-insider-signal-research-blockers): code F counted as SELL, a direction/penalty sign error, cluster look-ahead, and current market cap on historical trades. The fixes come in the order T1–T6 listed there. Only then does it move to the reproducible backtester and IC (T7). Existing scores are unvalidated and must not be relabelled as signals.
+This track does not run in parallel with the slice. When it resumes, it starts with the **verified defects** in [ADR §12](adr/0001-watchlist-event-foundation.md#12-separate-track-insider-signal-research-blockers): cluster look-ahead and current market cap on historical trades. Two more, code F counted as SELL (T1) and a direction/penalty sign error (T2), are fixed in code, with no rerun yet. The fixes come in the order T1–T6 listed there. Only then does it move to the reproducible backtester and IC (T7). Existing scores are unvalidated and must not be relabelled as signals.
 
 **Rules:** one active task · small commits on `main` · check CI after every milestone · no new dependencies without a written reason · no claim without evidence.
 

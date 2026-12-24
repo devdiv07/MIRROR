@@ -33,7 +33,7 @@ Legend: ✅ current · ⚠️ accurate for what it covers, with a noted caveat �
 | 3 | [adr/0001-watchlist-event-foundation.md](adr/0001-watchlist-event-foundation.md) | Architecture decision: modules, provenance (filing vs price claims), coverage states, data model, sources and the India source investigation, acceptance matrix, milestones 0–4 plan, insider blockers | ✅ (Proposed) |
 | 3a | [adr/0002-india-disclosure-and-price-sourcing.md](adr/0002-india-disclosure-and-price-sourcing.md) | India source investigation (ADR 0001 §4.3): evidence per question, the outcome "unresolved", what would reopen it, owner actions | ✅ (Proposed) |
 | 4 | [README.md](../README.md) | Code status, run and test commands | ✅ |
-| 5 | [architecture.md](architecture.md) | How the **existing** insider and legacy pipelines are built (June 2026). It describes the insider aggregation as intended; the actual sign behaviour is in ADR §12 (B1) | ⚠️ existing code only |
+| 5 | [architecture.md](architecture.md) | How the **existing** insider and legacy pipelines are built (June 2026). Scores written before the T2 sign fix do not follow its aggregation diagram; see ADR §12 (B1) | ⚠️ existing code only |
 | 6 | [contributing.md](../contributing.md) | Setup, coding standards, PR flow | ✅ |
 | 7 | [layer3_current_state.md](layer3_current_state.md) | June 21 state of the insider/dissonance research, including the inconclusive bucket backtest. Its "do not start anything until the IC gate" conclusion is **superseded** for the product by FOCUS.md | 🧪 Jun-21 |
 | 8 | [mirror_vision_roadmap.md](mirror_vision_roadmap.md) | Original 5-layer north star with "signal vs metaphor" grades | 🧪 Jun-21 |

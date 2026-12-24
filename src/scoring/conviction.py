@@ -7,6 +7,9 @@ Key insight: an insider selling 50% of their holdings is a louder statement
 than an insider selling $5M of Apple. The dollar amount is meaningless
 without context of the insider's wealth.
 
+Returns an unsigned magnitude in [0, 1], like every scorer (contributing.md,
+"How to add a new scorer"). The aggregator applies the direction.
+
 Symmetric design (1.0x both directions):
 - The buy/sell asymmetry emerges from routine_penalty + tenb_penalty
   hitting the sell side harder in practice. No magic number needed.
@@ -27,8 +30,8 @@ def score_conviction(row: dict) -> float:
     Score a single transaction by insider conviction.
 
     Returns:
-        float in range [-1.0, +1.0]
-        Positive = bullish, negative = bearish, magnitude = strength
+        float in [0.0, 1.0]: the strength of a BUY or a SELL, never its direction.
+        Any other transaction type scores 0.0.
     """
     pct = row.get('pct_holdings_transacted')
 
@@ -52,10 +55,6 @@ def score_conviction(row: dict) -> float:
     else:  # None — enrichment hasn't run
         multiplier = 0.6
 
-    # Symmetric: direction comes from transaction_type, magnitude from pct
-    if row.get('transaction_type') == 'BUY':
-        return +pct * multiplier
-    elif row.get('transaction_type') == 'SELL':
-        return -pct * multiplier
-    else:
-        return 0.0  # unknown type — neutral
+    if row.get('transaction_type') in ('BUY', 'SELL'):
+        return pct * multiplier
+    return 0.0  # any other type (TAX_WITHHOLD, unknown): no conviction

@@ -158,7 +158,7 @@ flowchart LR
     end
 
     subgraph AGG["Aggregation"]
-        J1 & J2 & J3 & J4 & J5 & J6 & J7 --> K[aggregator.py\nweighted_sum x direction\nclamped -1.0 to +1.0]
+        J1 & J2 & J3 & J4 & J5 & J6 & J7 --> K[aggregator.py\nmagnitude = weighted_sum clipped to 0..1\nthen x direction]
         K --> L[insider_signals_phase2.csv]
     end
 ```
@@ -253,9 +253,9 @@ flowchart TD
         YAML[config/scoring.yaml] --> AGG
         AGG -->|for each enabled scorer| CALL[scorer_fn(row) x weight]
         CALL --> SUM[weighted_sum]
-        SUM --> DIR["x direction — BUY=+1 SELL=-1"]
-        DIR --> CLAMP[clamp to -1.0..+1.0]
-        CLAMP --> OUT[conviction_signal]
+        SUM --> CLAMP["clip to 0..1 — penalties stop at zero"]
+        CLAMP --> DIR["x direction — BUY=+1 SELL=-1 other=0"]
+        DIR --> OUT[conviction_signal]
     end
 ```
 

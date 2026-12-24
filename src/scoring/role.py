@@ -82,7 +82,7 @@ def score_role(row: dict) -> float:
     Returns:
         float in [0.0, 1.0]  — higher = more informative insider
         Always positive: role is a quality multiplier, not a direction signal.
-        The conviction scorer provides direction.
+        The aggregator applies direction.
     """
     import pandas as pd
     title = row.get('title')

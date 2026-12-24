@@ -3,8 +3,10 @@
 # Edit weights here to A/B test; no code changes required.
 #
 # Convention:
-#   positive weight = contributes to bullish signal
-#   negative weight = contributes to bearish signal (or penalty)
+#   Weights build an unsigned magnitude. Direction (BUY = +, SELL = -) is applied after.
+#   positive weight = adds to the magnitude
+#   negative weight = penalty: shrinks the magnitude, never below zero.
+#                     It is not a bearish signal and cannot change the direction.
 #   enabled: false  = scorer is registered but skipped
 #
 # A/B testing workflow:
