@@ -14,15 +14,10 @@ import json
 import time
 import requests
 
+from src.sources.sec_submissions import user_agent_from_env
+
 COMPANY_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 CACHE_PATH = os.path.join("data", "company_tickers.json")
-
-HEADER = {
-    'User-Agent': os.getenv(
-        'SEC_USER_AGENT',
-        'MIRROR/1.0 (contact: raghavdharwal07@gmail.com)'
-    )
-}
 
 
 def _load_ticker_cik_index(refresh=False):
@@ -35,7 +30,8 @@ def _load_ticker_cik_index(refresh=False):
         with open(CACHE_PATH, 'r') as f:
             raw = json.load(f)
     else:
-        resp = requests.get(COMPANY_TICKERS_URL, headers=HEADER, timeout=30)
+        headers = {'User-Agent': user_agent_from_env()}
+        resp = requests.get(COMPANY_TICKERS_URL, headers=headers, timeout=30)
         resp.raise_for_status()
         raw = resp.json()
         os.makedirs('data', exist_ok=True)

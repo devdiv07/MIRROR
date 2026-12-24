@@ -5,19 +5,13 @@ import os
 from datetime import datetime, timedelta
 
 from src.parsers.universe import load_universe_tickers, resolve_universe
+from src.sources.sec_submissions import user_agent_from_env
 
 # How far back to collect Form 4 filings. The old mega-cap experiment used
 # 90 days; for a real backtest we need years of history for statistical
 # power. Small/mid-cap filers' "recent" submissions block on EDGAR already
 # spans 10+ years, so this needs no pagination. Override via env.
 FILING_LOOKBACK_DAYS = int(os.getenv('FILING_LOOKBACK_DAYS', '730'))
-
-HEADER = {
-    'User-Agent': os.getenv(
-        'SEC_USER_AGENT',
-        'MIRROR/1.0 (contact: raghavdharwal07@gmail.com)'
-    )
-}
 
 # Legacy mega-cap universe. Kept only as a fallback / baseline reference.
 # The live universe now comes from config/universe_smallmid.txt, resolved
@@ -45,8 +39,9 @@ def get_company_filings(ticker, cik):
     Form 4 is what we want.
     """
     url = f"https://data.sec.gov/submissions/CIK{cik}.json"
+    headers = {'User-Agent': user_agent_from_env()}   # outside the try: a missing contact must stop the run
     try:
-        response = requests.get(url, headers=HEADER, timeout=30)
+        response = requests.get(url, headers=headers, timeout=30)
         # If SEC blocks us, stop and show error
         if response.status_code != 200:
             print(f"ERROR: SEC returned {response.status_code} for {ticker}")
