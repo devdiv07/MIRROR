@@ -54,7 +54,7 @@ Prices come from your own files in `data/prices/` (git-ignored), in the format d
 
 ## Running the insider research pipeline (optional, research only)
 
-`data/*.csv` and `results/*.csv` are git-ignored. A clean clone has no input data, so run the stages in order from the repo root. All three stages need network access: stages 1–2 call SEC EDGAR, and stage 3 calls Yahoo Finance via `yfinance`. Set `SEC_USER_AGENT` to a name and contact email, as SEC asks for automated access.
+`data/*.csv` and `results/*.csv` are git-ignored. A clean clone has no input data, so run the stages in order from the repo root. All three stages need network access: stages 1–2 call SEC EDGAR, and stage 3 calls Yahoo Finance via `yfinance`. Stages 1–2 need `SEC_USER_AGENT` set to a name and contact email, as SEC asks for automated access; without it they stop before the first SEC request.
 
 ```bash
 python -m src.parsers.sec_filings_fetcher        # → data/insider_filings.csv (universe: config/universe_smallmid.txt)

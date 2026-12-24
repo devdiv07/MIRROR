@@ -27,13 +27,7 @@ from defusedxml import DefusedXmlException
 from datetime import datetime
 
 from src.parsers.universe import resolve_universe
-
-HEADER = {
-    'User-Agent': os.getenv(
-        'SEC_USER_AGENT',
-        'MIRROR/1.0 (contact: raghavdharwal07@gmail.com)'
-    )
-}
+from src.sources.sec_submissions import user_agent_from_env
 
 # Legacy fallback — used only when running against the old 10-ticker mega-cap CSV.
 _LEGACY_CIK_MAP = {
@@ -84,8 +78,9 @@ def build_filing_url(cik_str, accession_number, document_filename):
 
 
 def fetch_form4_xml(url):
+    headers = {'User-Agent': user_agent_from_env()}   # outside the try: a missing contact must stop the run
     try:
-        response = requests.get(url, headers=HEADER, timeout=10)
+        response = requests.get(url, headers=headers, timeout=10)
         if response.status_code != 200:
             return None
         return response.text
