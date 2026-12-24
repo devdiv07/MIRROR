@@ -68,7 +68,7 @@ def _carry_forward_shares_before(
 def _arithmetic_shares_before(row: pd.Series) -> Optional[float]:
     """
     Strategy 3: arithmetic fallback.
-    shares_before = shares_after - shares (BUY) or + shares (SELL)
+    shares_before = shares_after - shares (BUY) or + shares (SELL, TAX_WITHHOLD)
     Returns None if shares_after is missing.
     """
     shares_after = row.get('shares_owned_after_transaction', None)
@@ -87,7 +87,7 @@ def _arithmetic_shares_before(row: pd.Series) -> Optional[float]:
 
     if row.get('transaction_type') == 'BUY':
         return shares_after - shares
-    elif row.get('transaction_type') == 'SELL':
+    elif row.get('transaction_type') in ('SELL', 'TAX_WITHHOLD'):
         return shares_after + shares
     else:
         return None
