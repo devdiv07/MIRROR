@@ -23,6 +23,7 @@ import time
 import requests
 import defusedxml.ElementTree as ET
 import pandas as pd
+from defusedxml import DefusedXmlException
 from datetime import datetime
 
 from src.parsers.universe import resolve_universe
@@ -182,8 +183,8 @@ def parse_form4_xml(xml_text, ticker, filing_date):
 
     try:
         root = ET.fromstring(xml_text)
-    except ET.ParseError:
-        return transactions
+    except (ET.ParseError, DefusedXmlException):
+        return transactions  # Malformed or forbidden (e.g. entity declarations) — skip silently
 
     insider_name = _safe_text(root.find('.//rptOwnerName'))
     title        = _safe_text(root.find('.//officerTitle'))

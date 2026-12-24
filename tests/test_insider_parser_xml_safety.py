@@ -1,8 +1,8 @@
-"""insider_parser parses XML fetched from the network, so it must use defusedxml and skip bad filings."""
+"""Both parsers read XML fetched from the network, so they must use defusedxml and skip bad filings."""
 import pandas as pd
 import pytest
 
-from src.parsers import insider_parser
+from src.parsers import insider_parser, insider_parser_v2
 
 NORMAL = """<?xml version="1.0"?>
 <ownershipDocument>
@@ -22,21 +22,26 @@ ENTITY = NORMAL.replace(
 MALFORMED = '<ownershipDocument><rptOwnerName>'
 
 
-def _parse(xml):
-    return insider_parser.parse_form4_xml(xml, 'AAPL', '2026-03-03')
+@pytest.fixture(params=[insider_parser_v2, insider_parser], ids=lambda p: p.__name__.rsplit('.', 1)[-1])
+def parser(request):
+    return request.param
 
 
-def test_normal_xml_is_parsed():
-    [row] = _parse(NORMAL)
+def _parse(parser, xml):
+    return parser.parse_form4_xml(xml, 'AAPL', '2026-03-03')
+
+
+def test_normal_xml_is_parsed(parser):
+    [row] = _parse(parser, NORMAL)
     assert (row['insider_name'], row['transaction_type'], row['dollar_value']) == ('Jane Example', 'BUY', 5000.0)
 
 
 @pytest.mark.parametrize('xml', [MALFORMED, ENTITY], ids=['malformed', 'entity-declaration'])
-def test_unsafe_or_malformed_xml_yields_no_transactions(xml):
-    assert _parse(xml) == []
+def test_unsafe_or_malformed_xml_yields_no_transactions(parser, xml):
+    assert _parse(parser, xml) == []
 
 
-def test_bad_filings_do_not_stop_the_batch(tmp_path, monkeypatch):
+def test_bad_filings_do_not_stop_the_batch(parser, tmp_path, monkeypatch):
     documents = {'entity.xml': ENTITY, 'malformed.xml': MALFORMED, 'normal.xml': NORMAL}
     filings = tmp_path / 'filings.csv'
     pd.DataFrame([
@@ -44,9 +49,11 @@ def test_bad_filings_do_not_stop_the_batch(tmp_path, monkeypatch):
         for name in documents
     ]).to_csv(filings, index=False)
     monkeypatch.chdir(tmp_path)  # parse_all_filings writes data/ relative to the working directory
-    monkeypatch.setattr(insider_parser, 'fetch_form4_xml', lambda url: documents[url.rsplit('/', 1)[-1]])
-    monkeypatch.setattr(insider_parser.time, 'sleep', lambda seconds: None)
+    monkeypatch.setattr(parser, 'fetch_form4_xml', lambda url: documents[url.rsplit('/', 1)[-1]])
+    monkeypatch.setattr(parser.time, 'sleep', lambda seconds: None)
+    # Only v2 looks up CIKs; its built-in map already has AAPL, so skip the network lookup.
+    monkeypatch.setattr(insider_parser_v2, 'resolve_universe', lambda tickers: ({}, []))
 
-    df = insider_parser.parse_all_filings(str(filings))
+    df = parser.parse_all_filings(str(filings))
 
     assert df['insider_name'].tolist() == ['Jane Example']
