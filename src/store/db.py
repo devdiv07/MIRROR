@@ -352,8 +352,10 @@ def insert_price_import(conn: sqlite3.Connection, *, file_name: str, file_sha256
 
 
 def price_bars_as_of(conn: sqlite3.Connection, security_id: int, as_of: str,
-                     through: str | None = None) -> dict[str, sqlite3.Row]:
+                     through: str | None = None, *, since: str | None = None) -> dict[str, sqlite3.Row]:
     """Per trade_date (<= through), the bar from the newest import with imported_at <= as_of.
+
+    since, when provided, is the inclusive lower trade-date bound.
 
     Rows carry their import's provenance columns. A bar whose import_id resolves to no price_import
     row has provenance_ok = 0 and wins its day: when it arrived is unknown, so it cannot be ordered
@@ -365,8 +367,9 @@ def price_bars_as_of(conn: sqlite3.Connection, security_id: int, as_of: str,
         ' FROM price_bar b LEFT JOIN price_import i ON i.import_id = b.import_id'
         ' WHERE b.security_id = :sid AND (i.import_id IS NULL OR i.imported_at <= :as_of)'
         ' AND (:through IS NULL OR b.trade_date <= :through)'
+        ' AND (:since IS NULL OR b.trade_date >= :since)'
         ' ORDER BY b.trade_date, i.import_id IS NULL, i.imported_at, b.import_id',
-        {'sid': security_id, 'as_of': as_of, 'through': through}).fetchall()
+        {'sid': security_id, 'as_of': as_of, 'through': through, 'since': since}).fetchall()
     return {r['trade_date']: r for r in rows}           # later rows (newer, or unresolved) win their day
 
 
