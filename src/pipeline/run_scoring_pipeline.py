@@ -166,16 +166,22 @@ def _command_line():
     if not titles:
         parser.error('--market-db requires at least one verified --market-class mapping')
 
+    def reject_archive(error):
+        parser.error(f'--market-db {args.market_db} is not a readable MIRROR price archive: {error}')
+
     try:
         conn = sqlite3.connect(args.market_db.resolve().as_uri() + '?mode=ro', uri=True)
-    except sqlite3.Error:
-        print('  Historical market archive unavailable.')
-        main()
-        return
+    except sqlite3.Error as error:
+        reject_archive(error)
     with closing(conn):
         conn.row_factory = sqlite3.Row
-        conn.execute('BEGIN')
-        main(market_provider=SqliteMarketData(conn, titles))
+        provider = SqliteMarketData(conn, titles)
+        try:
+            conn.execute('BEGIN')
+            provider.check_tables()
+        except sqlite3.Error as error:
+            reject_archive(error)
+        main(market_provider=provider)
 
 
 if __name__ == "__main__":

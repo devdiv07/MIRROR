@@ -77,6 +77,11 @@ class SqliteMarketData:
         self.conn = conn
         self.security_titles = security_titles
 
+    def check_tables(self) -> None:
+        """Raise sqlite3.Error if the queries below cannot run on this archive."""
+        self.resolve_security('', '', '', date.min)
+        db.price_bars_as_of(self.conn, -1, '')
+
     def resolve_security(self, symbol: str, issuer_cik: str, security_title: str,
                          on: date) -> MarketSecurity | None:
         rows = self.conn.execute(

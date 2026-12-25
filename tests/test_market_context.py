@@ -3,6 +3,7 @@
 import ast
 import shutil
 import socket
+import sqlite3
 import sys
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
@@ -458,3 +459,39 @@ def test_pipeline_command_reads_verified_archive_without_mutating_it(tmp_path, m
     assert output['market_cap'].isna().all()
     assert 'Market cap coverage: 0/2' in capsys.readouterr().out
     assert [tuple(imported) for imported in conn.execute('SELECT * FROM price_import')] == before
+
+
+@pytest.mark.parametrize('archive', ['missing', 'not_sqlite', 'no_tables', 'some_tables'])
+def test_pipeline_command_rejects_unusable_archive_before_writing(tmp_path, monkeypatch, capsys, archive):
+    path = tmp_path / 'archive.sqlite3'
+    if archive == 'not_sqlite':
+        path.write_text('# Not a database\n' * 100, encoding='utf-8')
+    elif archive != 'missing':
+        conn = db.connect(str(path)) if archive == 'some_tables' else sqlite3.connect(path)
+        conn.execute('DROP TABLE price_bar' if archive == 'some_tables' else 'CREATE TABLE other (x)')
+        conn.commit()
+        conn.close()
+    xml = (ROOT / 'tests/fixtures/form4/tax_withholding_and_sale.xml').read_text(encoding='utf-8')
+    shutil.copytree(ROOT / 'config', tmp_path / 'config')
+    (tmp_path / 'data').mkdir()
+    pd.DataFrame(parse_form4_xml(xml, 'XMPL', FILING)).to_csv(
+        tmp_path / 'data/insider_transactions.csv', index=False)
+    results = tmp_path / 'results/insider_signals_phase2.csv'
+    results.parent.mkdir()
+    results.write_bytes(b'existing results\n')
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, 'argv', [
+        'run_scoring_pipeline', '--market-db', path.name,
+        '--market-class', 'US:NYSE:XMPL=Common Stock',
+    ])
+    exit_code = 0
+    try:
+        pipeline._command_line()
+    except SystemExit as stopped:
+        exit_code = stopped.code
+    assert results.read_bytes() == b'existing results\n'
+    assert exit_code == 2
+    captured = capsys.readouterr()
+    assert '--market-db archive.sqlite3 is not a readable MIRROR price archive' in captured.err
+    assert 'Scoring transactions' not in captured.out
+    assert path.exists() == (archive != 'missing')
