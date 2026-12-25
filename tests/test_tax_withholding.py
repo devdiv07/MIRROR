@@ -113,9 +113,12 @@ def test_direction_signal_keeps_buy_and_sell():
 
 
 def test_tax_withholding_not_counted_in_sell_cluster(clean_cluster_context):
-    """Another insider's F on the same day must not join this insider's SELL cluster."""
+    """An already disclosed F on the same trade date stays outside the SELL cluster."""
     rows = _parse(insider_parser_v2)
-    sale = rows['S']
+    sale = dict(rows['S'], filing_date='2026-03-04')
     other_withholding = dict(rows['F'], insider_name='Roe Richard')
     cluster.set_transactions_context(pd.DataFrame([sale, other_withholding]))
     assert cluster.score_cluster(sale) == 0.10  # solo, no cluster bonus
+    other_sale = dict(other_withholding, transaction_type='SELL')
+    cluster.set_transactions_context(pd.DataFrame([sale, other_sale]))
+    assert cluster.score_cluster(sale) == 0.40

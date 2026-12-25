@@ -444,7 +444,7 @@ B1 and B2 were reproduced offline with the script in [Appendix A](#appendix-a--b
 | ID | Blocker | Evidence | Status |
 |---|---|---|---|
 | **B1** | **Direction applied after aggregation. It is worse than "a penalty can invert a sale".** `conviction_score` is already signed (negative for SELL) [conviction.py:56-59](../../src/scoring/conviction.py). `aggregate()` adds it to unsigned quality scores and signed penalties [aggregator.py:106-123](../../src/scoring/aggregator.py). The pipeline then negates the whole aggregate for SELL [run_scoring_pipeline.py:61-65](../../src/pipeline/run_scoring_pipeline.py). Effects for sells: (a) a larger fraction sold makes the final signal **less** bearish (100% → −0.120 vs 5% → −0.405); (b) 10b5-1 and routine penalties push sells **toward bullish**, not toward zero, and can flip them positive (+0.376). For buys the penalties push toward bearish, not toward zero. | **[code] + [run]**. Also **[local]**: 965 of 7,552 SELL rows in `results/insider_signals_phase2.csv` have a positive final signal. | Confirmed. **Fixed in code by T2**; the evidence describes the code before it. No rerun yet, so the results file and its counts are unchanged |
-| **B2** | **Cluster look-ahead.** The window is `date ± 10 days` [cluster.py:81-89](../../src/scoring/cluster.py), so later transactions raise the score of earlier ones (0.10 → 0.65 above). It also keys on transaction date, not filing date, so co-insider trades not yet *filed* are treated as known. | **[code] + [run]** | Confirmed |
+| **B2** | **Cluster look-ahead.** The original `date ± 10 days` window in [cluster.py](../../src/scoring/cluster.py) admitted co-insider trades before their filings were public (0.10 → 0.65 in Appendix A). | **[code] + [run]** | Fixed in code by T3. Historical scores have not been rerun. |
 | **B3** | **Current market context on historical trades.** `enrich_market_context` fetches today's `info['marketCap']` and the last 30 days of history once per ticker and broadcasts them to every row, regardless of transaction date [enrich_market_context.py:28-42,93-96](../../src/enrichment/enrich_market_context.py). **[local]**: every ticker has exactly one `market_cap` value in the output, across trades dated 2015-11-15 to 2026-06-12. | **[code] + [local]** | Confirmed |
 | **B4** | **Form 4 code F counted as SELL.** `SELL_CODES = {'S', 'F'}` [insider_parser_v2.py:51-52](../../src/parsers/insider_parser_v2.py). SEC defines F as tax/exercise-price withholding, distinct from S **[src]**. **[local]**: 3,894 of 7,552 SELL rows (52%) are code F. The same code sets are also applied to derivative-table rows (`is_derivative=True`). | **[code] + [src] + [local]** | Confirmed. **Fixed in code by T1** (`fix/form4-tax-withholding`); no rerun yet, so the results file and its counts are unchanged |
 | **B5** | **Rebuilt engine does not drive the legacy brief, and universes do not overlap.** No legacy module reads `insider_signals_phase2.csv` or `conviction_signal`. The only readers are `src/pipeline` and `scripts/` **[run: grep]**. The legacy insider leg thresholds raw net dollar value over the last 30 days relative to `pd.Timestamp.now()` [dissonance_calculator.py:34-86](../../legacy/dissonance_calculator.py). **[local]**: the legacy news/price files cover 10 mega-caps and the insider file 111 small/mid-caps, with **zero** overlap. | **[code] + [local]** | Confirmed |
@@ -460,6 +460,9 @@ B1 and B2 were reproduced offline with the script in [Appendix A](#appendix-a--b
    - *Trade-off:* penalties are subtracted and stop at zero, so heavily penalised trades tie at exactly 0 and lose their order; a larger sale is never less bearish, but not always more. Multiplying Q by (1 − |weight| × score) would keep the order, but it changes what the weights mean: a full 10b5-1 penalty would take 25% of Q instead of 0.25 points, and penalised BUYs would rise. **[local]** Derived by scoring the rows of the old `results/insider_signals_phase2.csv` again with the new formula, not from a pipeline rerun: 659 of its 3,658 code S sales (18%) would move to exactly 0, the 965 SELL rows with a positive signal would drop to none, SELL rows below −0.50 would go from 0 to 26 and those from −0.50 to −0.30 from 530 to 1,174, and all 461 BUY signals would stay the same. These counts describe the formula. They do not validate the score.
    - *Not done:* no rerun. Signals written before T2 cannot be compared with later ones.
 3. **T3 (B2).** Add an `as_of` rule to the cluster scorer: count only co-transactions **filed** at or before the scored row's filing time. Fixture: A (3/1), B (3/8), C (3/10). Test: score(A as of A's filing) = 0.10.
+   - *As built:* the legacy scorer has filing dates, so a peer must have a valid `filing_date` strictly earlier than the scored filing date. A missing or invalid scored filing date returns `0.10`. The same rule excludes peers with missing or invalid dates. The scorer counts the scored insider once in both the cluster and the same-day SELL count. The SELL count still uses the same transaction date and applies the existing 0.5 multiplier at three distinct insiders.
+   - *Verification:* the base revision passed 359 tests. With the new cases and the original scorer, 18 focused cases failed as expected. The fix passed all 27 cluster tests, 43 tax-withholding and signal-direction tests, and all 381 tests in the full suite. The Appendix A full-context and cutoff-only scores for A both returned `0.10`. Three eligible same-day SELL insiders scored `0.325`. Pyflakes and the dependency audit passed.
+   - *Trade-off:* the date-only rule may undercount peers who filed earlier on the same day. Exact SEC acceptance times and replay cutoffs belong to later work. The historical input and results CSVs were unavailable locally, so there is no measured historical impact.
 4. **T4 (B3).** Point-in-time market context: market cap from shares outstanding as of the filing times the close on the transaction date, and ADV from the 30 sessions before the transaction. If unavailable, return `None`, never a current value. Fixture: a fake price source keyed by date. Test: the enrichment never reads data dated after the row's date.
 5. **T5.** Knowable time for any backtest is `acceptanceDateTime`/`filing_date`, not `date`. Test: a replay excludes rows filed after `T`.
 6. **T6 (B6, B7).** Fix or delete dead entry points. Test: an import smoke test for each `__main__` module.
@@ -540,7 +543,7 @@ Work directly on `main` in small commits, checking CI after each milestone. Keep
 
 ## Appendix A — blocker reproduction script
 
-Save the script as `repro_blockers.py` anywhere and run `PYTHONPATH=. python path/to/repro_blockers.py` from the repo root at the baseline commit. It needs no network access and no local data.
+Save the script as `repro_blockers.py` anywhere and run `PYTHONPATH=. python path/to/repro_blockers.py` from the repo root at the revision you want to check. It needs no network access and no local data.
 
 ```python
 """Reproduce candidate insider-signal blockers against the current code, without network."""
@@ -576,16 +579,17 @@ for name, extra in cases.items():
     c = explain(r, cfg)['contributions']
     print(f"  {name:45s} aggregate={m:+.3f} final={f:+.3f}  conviction_contrib={c['conviction_score']['contribution']:+.3f}")
 
-print("\nB2: cluster window uses transactions AFTER the scored one")
+print("\nB2: compare A's score with full and as-of filing contexts")
 ctx = pd.DataFrame([
-    dict(ticker='XYZ', transaction_type='BUY', date='2024-03-01', insider_name='A'),
-    dict(ticker='XYZ', transaction_type='BUY', date='2024-03-08', insider_name='B'),
-    dict(ticker='XYZ', transaction_type='BUY', date='2024-03-10', insider_name='C'),
+    dict(ticker='XYZ', transaction_type='BUY', date='2024-03-01', filing_date='2024-03-01', insider_name='A'),
+    dict(ticker='XYZ', transaction_type='BUY', date='2024-03-08', filing_date='2024-03-08', insider_name='B'),
+    dict(ticker='XYZ', transaction_type='BUY', date='2024-03-10', filing_date='2024-03-10', insider_name='C'),
 ])
+scored = ctx.iloc[0].to_dict()
 cluster.set_transactions_context(ctx)
-print("  score for A on 2024-03-01 with B,C trading 7-9 days later:", cluster.score_cluster(dict(ticker='XYZ', transaction_type='BUY', date='2024-03-01', insider_name='A')))
+print("  score for A on 2024-03-01 with B,C trading 7-9 days later:", cluster.score_cluster(scored))
 cluster.set_transactions_context(ctx.iloc[:1])
-print("  score for A with only information up to 2024-03-01:        ", cluster.score_cluster(dict(ticker='XYZ', transaction_type='BUY', date='2024-03-01', insider_name='A')))
+print("  score for A with only information up to 2024-03-01:        ", cluster.score_cluster(scored))
 ```
 
 Output on 2026-09-23 (Python 3.13.5, repo `.venv`):
@@ -614,4 +618,12 @@ B1: direction applied after aggregate()
   SELL 5% of holdings, opportunistic            aggregate=+0.435 final=-0.435  conviction_contrib=+0.015
   SELL tiny, plan+routine, mega-cap context     aggregate=+0.000 final=-0.000  conviction_contrib=+0.001
   BUY 50% of holdings, 10b5-1 plan, routine     aggregate=+0.015 final=+0.015  conviction_contrib=+0.045
+```
+
+B2 output after T3, with explicit filing dates in the fixture:
+
+```
+B2: compare A's score with full and as-of filing contexts
+  score for A on 2024-03-01 with B,C trading 7-9 days later: 0.1
+  score for A with only information up to 2024-03-01:         0.1
 ```
