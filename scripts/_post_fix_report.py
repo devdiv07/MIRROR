@@ -3,8 +3,8 @@ Post-fix pipeline runner.
 
 Uses cached market context (market_cap, avg_30d_dollar_volume) from the
 previous results file to avoid needing a live yfinance connection.
-Re-runs enrichment + scoring with all 5 fixes applied and produces the
-full comparison report.
+This diagnostic uses one value per ticker and is unsuitable for producing
+historical research scores. Its output is limited to the terminal.
 """
 import sys
 import os
@@ -242,15 +242,5 @@ else:
     else:
         print("  PASS: all entity filer signals = 0.0")
 
-# ── Save updated results ──────────────────────────────────────────────────────
-out_cols = [
-    'ticker', 'date', 'filing_date', 'insider_name', 'title',
-    'transaction_type', 'shares', 'price', 'dollar_value',
-    'pct_holdings_transacted', 'market_cap', 'avg_30d_dollar_volume',
-    'is_10b51_plan', 'is_company', 'conviction_signal'
-]
-df[out_cols].sort_values('conviction_signal', key=abs, ascending=False).to_csv(
-    'results/insider_signals_phase2.csv', index=False
-)
-print("\n[DONE] Updated results saved to results/insider_signals_phase2.csv")
+print("\n[DONE] Diagnostic report complete.")
 #this script is also use for only temporary audit and debugging purposes, not for production use

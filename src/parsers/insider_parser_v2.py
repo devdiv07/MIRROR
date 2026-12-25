@@ -173,6 +173,7 @@ def parse_form4_xml(xml_text, ticker, filing_date):
       - shares_owned_prior_to_transaction (newer filings only)
       - is_derivative
       - is_director, is_officer, is_ten_pct_owner, is_other
+      - Form 4 issuer, security title and transaction-date provenance
     """
     transactions = []
 
@@ -226,6 +227,11 @@ def parse_form4_xml(xml_text, ticker, filing_date):
             )
             transactions.extend(tx_list)
 
+    issuer_cik = _safe_text(root.find('./issuer/issuerCik'))
+    form4_symbol = _safe_text(root.find('./issuer/issuerTradingSymbol'))
+    for transaction in transactions:
+        transaction['issuer_cik'] = issuer_cik
+        transaction['form4_symbol'] = form4_symbol
     return transactions
 
 
@@ -246,12 +252,8 @@ def _parse_transaction_block(
         return transactions  # Skip awards, exercises, gifts, etc.
 
     # Transaction date
-    date_el = tx.find('.//transactionDate/value')
-    tx_date = (
-        date_el.text.strip()
-        if date_el is not None and date_el.text
-        else filing_date
-    )
+    xml_date = _safe_text(tx.find('./transactionDate/value'))
+    tx_date = xml_date or filing_date
 
     # Shares
     shares_el = tx.find('.//transactionShares/value')
@@ -283,6 +285,8 @@ def _parse_transaction_block(
     transactions.append({
         'ticker':                          ticker,
         'date':                            tx_date,
+        'transaction_date_source':         'form4_xml' if xml_date else 'filing_date',
+        'security_title':                  _safe_text(tx.find('./securityTitle/value')),
         'filing_date':                     filing_date,
         'insider_name':                    insider_name,
         'title':                           title,
